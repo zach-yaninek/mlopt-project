@@ -1,0 +1,354 @@
+"""Train a shared linear marginal-cost model with PyEPO's actual SPO+ loss.
+
+Run `python -m storm_join.spo_plus` from the project root. All policies in
+this comparison allocate on the same quarter-crew grid. Historical reporting
+eligibility masks the scored loss, and is never a model input.
+"""
+
+import argparse
+import contextlib
+import io
+import json
+from dataclasses import dataclass
+from importlib.metadata import version
+from pathlib import Path
+
+import numpy as np
+import torch
+from pyepo.func import SPOPlus
+from sklearn.preprocessing import StandardScaler
+
+from .allocation_backtest import (
+    CUSTOMERS_PER_CREW, FLEET_BUDGET, IDLE_COST, SHORTAGE_COST,
+    forecast_design, forecast_rosters, mean_scores, point_forecast_dispatch, prescriptiveness, score_allocations,
+)
+from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
+from .regression import (
+    ALPHAS, FEATURE_NAMES, RESULTS, SPLIT_YEARS, errors,
+    features_for, load_splits, modeling_arrays, prepare_fit, storm_weights,
+)
+from .spo_oracle import CrewGridOracle, marginal_costs
+
+
+STEP = 0.25
+EPOCHS = (50, 100, 200)
+LEARNING_RATES = (0.003, 0.01)
+L2_PENALTIES = (0.0, 0.001, 0.01)
+SEED = 0
+POLICIES = ("knn", "tree", "rf", "ridge", "spo_plus", "unconditional")
+
+
+@dataclass
+class DecisionBlock:
+    """A chronological block of full forecast rosters and partial score labels."""
+
+    rosters: dict
+    eligible: list
+    features: np.ndarray
+    offsets: np.ndarray
+    costs: list
+    solutions: list
+    objectives: list
+    base_losses: list
+    oracles: dict
+
+    @classmethod
+    def build(cls, rosters, eligible):
+        """Create fixed-grid cost labels without changing any forecast roster."""
+        observed = {(row["storm_id"], row["fips_code"]): float(row["peak_customers_out"]) for row in eligible}
+        features, costs, solutions, objectives, base_losses, sizes = [], [], [], [], [], []
+        oracles = {}
+        for storm, counties in rosters.items():
+            n = len(counties)
+            sizes.append(n)
+            features.extend(features_for(row) for row in counties)
+            peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in counties])
+            demand = peak / CUSTOMERS_PER_CREW
+            cost = marginal_costs(demand, np.isfinite(peak), budget=FLEET_BUDGET, step=STEP)
+            oracle = oracles.setdefault(n, CrewGridOracle(n, budget=FLEET_BUDGET, step=STEP))
+            oracle.setObj(cost.ravel())
+            solution, objective = oracle.solve()
+            costs.append(cost)
+            solutions.append(solution)
+            objectives.append(objective)
+            base_losses.append(float(SHORTAGE_COST * np.nansum(demand)))
+        return cls(rosters, eligible, np.asarray(features), np.r_[0, np.cumsum(sizes)],
+                   costs, solutions, objectives, base_losses, oracles)
+
+    def allocate(self, costs, reference=None):
+        """Solve the deployment problem using predicted coefficients only."""
+        allocation = np.zeros(len(self.features))
+        for i, (start, stop) in enumerate(zip(self.offsets[:-1], self.offsets[1:])):
+            oracle = self.oracles[stop - start]
+            oracle.setObj(costs[start:stop].ravel())
+            solution, _ = oracle.solve(reference=None if reference is None else reference[start:stop])
+            allocation[start:stop] = solution.reshape(stop - start, -1).sum(axis=1) * STEP
+        return allocation
+
+    def score(self, plans):
+        """Report actual shortage/idle loss and the oracle on the common grid."""
+        scores, _ = score_allocations(self.rosters, self.eligible, np.atleast_2d(plans))
+        for i, score in enumerate(scores):
+            score["continuous_oracle_loss"] = score["oracle_loss"]
+            if score["scored_counties"]:
+                score["oracle_loss"] = self.base_losses[i] + self.objectives[i]
+                if score["oracle_loss"] < score["continuous_oracle_loss"] - 1e-7:
+                    raise ValueError("The grid oracle cannot outperform the continuous oracle")
+                if np.any(score["losses"] < score["oracle_loss"] - 1e-6):
+                    raise ValueError("A grid policy cannot outperform the grid oracle")
+        return scores
+
+
+def fit_scaler(block):
+    """Give every fitting storm equal total weight in feature scaling."""
+    storms = [storm for storm, rows in block.rosters.items() for _ in rows]
+    return StandardScaler().fit(block.features, sample_weight=storm_weights(storms))
+
+
+def loss_groups(block):
+    """Batch equal roster sizes through fixed-dimensional PyEPO loss modules."""
+    groups = {}
+    for i, (start, stop) in enumerate(zip(block.offsets[:-1], block.offsets[1:])):
+        groups.setdefault(stop - start, []).append(i)
+    result = []
+    for n, indices in groups.items():
+        row_indices = np.array([np.arange(block.offsets[i], block.offsets[i + 1]) for i in indices])
+        with contextlib.redirect_stdout(io.StringIO()):
+            loss = SPOPlus(block.oracles[n], processes=1, reduction="sum", solve_ratio=1)
+        result.append((
+            torch.as_tensor(row_indices),
+            torch.as_tensor(np.array([block.costs[i].ravel() for i in indices]), dtype=torch.float32),
+            torch.as_tensor(np.array([block.solutions[i] for i in indices]), dtype=torch.float32),
+            torch.as_tensor(np.array([block.objectives[i] for i in indices])[:, None], dtype=torch.float32),
+            loss,
+        ))
+    return result
+
+
+def initialize_linear(eligible):
+    """Start from the storm-balanced historical mean marginal-cost profile."""
+    torch.manual_seed(SEED)
+    model = torch.nn.Linear(len(FEATURE_NAMES), int(FLEET_BUDGET / STEP))
+    _, target, weights = modeling_arrays(eligible)
+    initial_cost = weights @ marginal_costs(target / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP)
+    with torch.no_grad():
+        model.weight.zero_()
+        model.bias.copy_(torch.as_tensor(initial_cost, dtype=torch.float32))
+    return model
+
+
+def train_linear(block, eligible, parameters, checkpoints, query=None):
+    """Use full-batch SPO+ updates and optionally score frozen checkpoints."""
+    scaler = fit_scaler(block)
+    features = torch.as_tensor(scaler.transform(block.features), dtype=torch.float32)
+    model = initialize_linear(eligible)
+    optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
+    groups = loss_groups(block)
+    history, checkpoint_results = [], []
+    for epoch in range(1, max(checkpoints) + 1):
+        optimizer.zero_grad()
+        prediction = model(features)
+        surrogate = sum(
+            loss(prediction[indices].reshape(len(indices), -1), cost, solution, objective)
+            for indices, cost, solution, objective, loss in groups
+        ) / (len(block.rosters) * FLEET_BUDGET)
+        penalty = parameters["l2"] * model.weight.square().sum() / 2
+        objective = surrogate + penalty
+        if not torch.isfinite(objective):
+            raise ValueError("Non-finite SPO+ training objective")
+        objective.backward()
+        optimizer.step()
+        history.append({
+            **parameters, "epoch": epoch,
+            "spo_plus_loss": float(surrogate.detach()),
+            "regularized_objective": float(objective.detach()),
+        })
+        if query is not None and epoch in checkpoints:
+            plan = linear_dispatch(model, scaler, query)
+            loss, _ = mean_scores(query.score(plan))
+            checkpoint_results.append({**parameters, "epochs": epoch, "mean_realized_storm_loss": float(loss[0])})
+    return model, scaler, history, checkpoint_results
+
+
+def linear_dispatch(model, scaler, block):
+    """Apply the fitted linear coefficients without consulting outcome masks."""
+    with torch.no_grad():
+        cost = model(torch.as_tensor(scaler.transform(block.features), dtype=torch.float32)).numpy()
+    return block.allocate(cost)
+
+
+def weight_dispatch(weights, targets, block):
+    """Optimize each conditional empirical distribution on the crew grid."""
+    profiles = marginal_costs(targets / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP)
+    return block.allocate(weights @ profiles)
+
+
+def ridge_dispatch(forecast, block):
+    """Retain Ridge's proportional tie rule as closely as the grid permits."""
+    profiles = marginal_costs(forecast / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP)
+    reference = point_forecast_dispatch(forecast, block.rosters)
+    return block.allocate(profiles, reference=reference)
+
+
+def run(input_path, output_dir):
+    """Tune all policies on the common grid and refit before testing once."""
+    torch.set_num_threads(1)
+    np.random.seed(SEED)
+    eligible, audit, _ = load_splits(input_path)
+    rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
+    training_storms = {row["storm_id"] for row in eligible["train"]}
+    train = DecisionBlock.build(
+        {storm: rows for storm, rows in rosters["train"].items() if storm in training_storms}, eligible["train"],
+    )
+    validation = DecisionBlock.build(rosters["validation"], eligible["validation"])
+
+    # These guards cover all query counties, including those without usable labels.
+    (fit_x, targets, prior), query_x = forecast_design(eligible["train"], validation.rosters)
+    views = feature_views(fit_x, query_x)
+    cohort_candidates, selected, validation_plans, support = [], {}, {}, {}
+    print("Tuning the cohort on the common quarter-crew grid", flush=True)
+    for name, grid in GRIDS.items():
+        best = float("inf")
+        for parameters in grid:
+            weights = fit_weights(name, parameters, views, targets)
+            plan = weight_dispatch(weights, targets, validation)
+            loss, _ = mean_scores(validation.score(plan))
+            cohort_candidates.append({"model": name, "parameters": json.dumps(parameters, sort_keys=True),
+                                      "mean_realized_storm_loss": float(loss[0])})
+            if loss[0] < best - 1e-8:
+                best = loss[0]
+                selected[name] = parameters
+                validation_plans[name] = plan
+                count = np.count_nonzero(weights > 0, axis=1)
+                support[name] = {"min": int(count.min()), "median": float(np.median(count)), "max": int(count.max())}
+    val_x, val_y, val_weights = modeling_arrays(eligible["validation"])
+    ridge_fit = prepare_fit(fit_x, targets, prior)
+    selected["ridge"] = min(
+        ({"alpha": alpha} for alpha in ALPHAS),
+        key=lambda p: errors(val_y, ridge_fit("ridge", p).predict(val_x), val_weights)["rmse"],
+    )
+    ridge_mean = ridge_fit("ridge", selected["ridge"]).predict(query_x)
+    validation_plans["ridge"] = ridge_dispatch(ridge_mean, validation)
+    validation_plans["unconditional"] = validation.allocate(np.tile(
+        prior @ marginal_costs(targets / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP),
+        (len(query_x), 1),
+    ))
+
+    spo_candidates, history = [], []
+    for learning_rate in LEARNING_RATES:
+        for l2 in L2_PENALTIES:
+            parameters = {"learning_rate": learning_rate, "l2": l2}
+            _, _, curve, scores = train_linear(train, eligible["train"], parameters, EPOCHS, query=validation)
+            history.extend(curve)
+            spo_candidates.extend(scores)
+            print(f"SPO+ validation {parameters}: " + ", ".join(
+                f'{score["epochs"]} epochs = {score["mean_realized_storm_loss"]:.4f}' for score in scores
+            ), flush=True)
+    minimum = min(score["mean_realized_storm_loss"] for score in spo_candidates)
+    chosen = next(score for score in spo_candidates if score["mean_realized_storm_loss"] <= minimum + 1e-8)
+    selected["spo_plus"] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs")}
+    training_parameters = {key: chosen[key] for key in ("learning_rate", "l2")}
+
+    # Reproduce the selected validation checkpoint, then refit with its fixed epoch count.
+    model, scaler, _, _ = train_linear(train, eligible["train"], training_parameters, (chosen["epochs"],))
+    validation_plans["spo_plus"] = linear_dispatch(model, scaler, validation)
+    validation_scores = validation.score(np.array([validation_plans[name] for name in POLICIES]))
+    validation_losses, validation_oracle = mean_scores(validation_scores)
+    train_validation_rows = eligible["train"] + eligible["validation"]
+    refit_storms = {row["storm_id"] for row in train_validation_rows}
+    refit = DecisionBlock.build(
+        {storm: rows for split in ("train", "validation") for storm, rows in rosters[split].items()
+         if storm in refit_storms}, train_validation_rows,
+    )
+    print(f"Refitting SPO+ on {len(refit.rosters)} storms with {selected['spo_plus']}", flush=True)
+    model, scaler, final_history, _ = train_linear(
+        refit, train_validation_rows, training_parameters, (chosen["epochs"],),
+    )
+
+    # Test outcomes are used only after all settings and refit epochs are fixed.
+    (fit_x, targets, prior), query_x = forecast_design(train_validation_rows, rosters["test"])
+    test = DecisionBlock.build(rosters["test"], eligible["test"])
+    views = feature_views(fit_x, query_x)
+    test_plans = {name: weight_dispatch(fit_weights(name, selected[name], views, targets), targets, test) for name in GRIDS}
+    ridge_mean = prepare_fit(fit_x, targets, prior)("ridge", selected["ridge"]).predict(query_x)
+    test_plans["ridge"] = ridge_dispatch(ridge_mean, test)
+    test_plans["spo_plus"] = linear_dispatch(model, scaler, test)
+    test_plans["unconditional"] = test.allocate(np.tile(
+        prior @ marginal_costs(targets / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP), (len(query_x), 1),
+    ))
+    test_scores = test.score(np.array([test_plans[name] for name in POLICIES]))
+    test_losses, test_oracle = mean_scores(test_scores)
+    report = {
+        "assumptions": {"customers_per_crew": CUSTOMERS_PER_CREW, "fleet_budget": FLEET_BUDGET,
+                        "shortage_cost": SHORTAGE_COST, "idle_cost": IDLE_COST, "crew_step": STEP},
+        "splits": audit,
+        "versions": {name: version(name) for name in ("torch", "pyepo", "numpy", "scikit-learn")},
+        "seed": SEED,
+        "plot_subtitle": "Common quarter-crew grid · validation selection and held-out test",
+        "plot_note": "P = 0 matches the unconditional policy. P = 1 reaches perfect foresight on scored counties.",
+        "benchmarks": {
+            "validation": {"unconditional_loss": float(validation_losses[-1]), "oracle_loss": validation_oracle},
+            "test": {"unconditional_loss": float(test_losses[-1]), "oracle_loss": test_oracle},
+        },
+        "models": {},
+        "linear_model": {
+            "feature_names": list(FEATURE_NAMES), "feature_mean": scaler.mean_.tolist(),
+            "feature_scale": scaler.scale_.tolist(), "coefficients": model.weight.detach().numpy().tolist(),
+            "intercepts": model.bias.detach().numpy().tolist(), "training_storms": len(refit.rosters),
+            "selection_candidates": len(spo_candidates), "selection_criterion": "mean realized validation storm loss",
+        },
+    }
+    for i, name in enumerate(POLICIES[:-1]):
+        report["models"][name] = {
+            "parameters": selected[name],
+            "selection_criterion": "storm-balanced forecast RMSE" if name == "ridge" else "mean realized validation storm loss",
+            "validation_mean_realized_storm_loss": float(validation_losses[i]),
+            "validation_prescriptiveness": prescriptiveness(validation_losses[i], validation_losses[-1], validation_oracle),
+            "test_mean_realized_storm_loss": float(test_losses[i]),
+            "test_prescriptiveness": prescriptiveness(test_losses[i], test_losses[-1], test_oracle),
+            "validation_weight_points": support.get(name),
+        }
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "spo_plus_summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    write_csv(output_dir / "spo_plus_validation.csv", spo_candidates)
+    write_csv(output_dir / "spo_plus_cohort_validation.csv", cohort_candidates)
+    write_csv(output_dir / "spo_plus_training.csv", [
+        *({"phase": "selection", **row} for row in history),
+        *({"phase": "refit", **row} for row in final_history),
+    ])
+    storm_rows = []
+    for split, scores in (("validation", validation_scores), ("test", test_scores)):
+        for score in scores:
+            losses = score.pop("losses")
+            storm_rows.append({
+                "split": split, **score,
+                **{f"{name}_loss": None if losses is None else float(losses[i]) for i, name in enumerate(POLICIES)},
+            })
+    write_csv(output_dir / "spo_plus_storms.csv", storm_rows)
+    county_rows = []
+    test_labels = {(row["storm_id"], row["fips_code"]): int(row["peak_customers_out"]) for row in eligible["test"]}
+    for storm_index, (storm, counties) in enumerate(test.rosters.items()):
+        start, stop = test.offsets[storm_index:storm_index + 2]
+        oracle_plan = test.solutions[storm_index].reshape(len(counties), -1).sum(axis=1) * STEP
+        for i, row in enumerate(counties):
+            peak = test_labels.get((storm, row["fips_code"]))
+            county_rows.append({
+                "storm_id": storm, "storm_name": row["storm_name"], "fips_code": row["fips_code"], "county": row["county"],
+                "scored": peak is not None, "observed_peak_customers_out": peak,
+                **{f"{name}_crews": float(test_plans[name][start + i]) for name in POLICIES},
+                "oracle_crews": float(oracle_plan[i]),
+            })
+    write_csv(output_dir / "spo_plus_counties.csv", county_rows)
+    print(json.dumps(report["models"], indent=2), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
+    parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    args = parser.parse_args()
+    run(args.input, args.output_dir)
+
+
+if __name__ == "__main__":
+    main()

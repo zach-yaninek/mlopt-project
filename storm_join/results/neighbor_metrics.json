@@ -1,0 +1,1067 @@
+{
+  "target": "peak_customers_out",
+  "feature_names": [
+    "log_population_2010",
+    "log_land_area_km2",
+    "max_34kt_overlap_share",
+    "max_50kt_overlap_share",
+    "max_64kt_overlap_share",
+    "first_34kt_overlap_hours",
+    "initial_34kt_overlap_share",
+    "max_overlapping_forecast_wind_kt",
+    "available_34kt_forecast_steps",
+    "population_2010_x_max_34kt_overlap_share"
+  ],
+  "random_state": 0,
+  "training": "equal row mass within the Lecture 10 neighborhoods, unweighted tree fitting",
+  "knn_distance": "Euclidean distance with fitting-only feature standardization",
+  "forest_weights": "average of normalized leaf memberships over the full fitting set in each tree",
+  "evaluation": "storm-balanced errors in customers out, tuning on validation RMSE",
+  "split_audit": {
+    "train": {
+      "years": [
+        2015,
+        2020
+      ],
+      "input_rows": 965,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 8,
+        "overlapping_outage_window": 0,
+        "missing_peak": 40,
+        "insufficient_observation_coverage": 751,
+        "missing_population": 0
+      },
+      "input_storms": 39,
+      "included_rows": 166,
+      "included_storms": 30
+    },
+    "validation": {
+      "years": [
+        2021,
+        2022
+      ],
+      "input_rows": 270,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 3,
+        "overlapping_outage_window": 0,
+        "missing_peak": 1,
+        "insufficient_observation_coverage": 161,
+        "missing_population": 0
+      },
+      "input_storms": 14,
+      "included_rows": 105,
+      "included_storms": 11
+    },
+    "test": {
+      "years": [
+        2023,
+        2025
+      ],
+      "input_rows": 428,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 0,
+        "overlapping_outage_window": 0,
+        "missing_peak": 1,
+        "insufficient_observation_coverage": 276,
+        "missing_population": 0
+      },
+      "input_storms": 15,
+      "included_rows": 151,
+      "included_storms": 12
+    }
+  },
+  "input_rows_outside_split_years": 0,
+  "selected_parameters": {
+    "knn": {
+      "k": 40
+    },
+    "tree": {
+      "max_depth": 5,
+      "min_samples_leaf": 20
+    },
+    "rf": {
+      "max_depth": 6,
+      "min_samples_leaf": 16,
+      "max_features": 0.8,
+      "n_estimators": 300
+    }
+  },
+  "validation_grid": {
+    "knn": [
+      {
+        "parameters": {
+          "k": 5
+        },
+        "storm_balanced_rmse": 71282.62526016068
+      },
+      {
+        "parameters": {
+          "k": 10
+        },
+        "storm_balanced_rmse": 58156.083941531026
+      },
+      {
+        "parameters": {
+          "k": 15
+        },
+        "storm_balanced_rmse": 58086.25827590383
+      },
+      {
+        "parameters": {
+          "k": 25
+        },
+        "storm_balanced_rmse": 53669.80224168447
+      },
+      {
+        "parameters": {
+          "k": 40
+        },
+        "storm_balanced_rmse": 53043.29685639737
+      },
+      {
+        "parameters": {
+          "k": 60
+        },
+        "storm_balanced_rmse": 53978.93822503006
+      }
+    ],
+    "tree": [
+      {
+        "parameters": {
+          "max_depth": 1,
+          "min_samples_leaf": 3
+        },
+        "storm_balanced_rmse": 81141.62617614464
+      },
+      {
+        "parameters": {
+          "max_depth": 1,
+          "min_samples_leaf": 5
+        },
+        "storm_balanced_rmse": 81141.62617614464
+      },
+      {
+        "parameters": {
+          "max_depth": 1,
+          "min_samples_leaf": 10
+        },
+        "storm_balanced_rmse": 108559.7085897035
+      },
+      {
+        "parameters": {
+          "max_depth": 1,
+          "min_samples_leaf": 20
+        },
+        "storm_balanced_rmse": 63184.339327015514
+      },
+      {
+        "parameters": {
+          "max_depth": 2,
+          "min_samples_leaf": 3
+        },
+        "storm_balanced_rmse": 139812.05158340972
+      },
+      {
+        "parameters": {
+          "max_depth": 2,
+          "min_samples_leaf": 5
+        },
+        "storm_balanced_rmse": 80257.40852641428
+      },
+      {
+        "parameters": {
+          "max_depth": 2,
+          "min_samples_leaf": 10
+        },
+        "storm_balanced_rmse": 108167.52974470536
+      },
+      {
+        "parameters": {
+          "max_depth": 2,
+          "min_samples_leaf": 20
+        },
+        "storm_balanced_rmse": 56468.26454156868
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 3
+        },
+        "storm_balanced_rmse": 142638.3304342878
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 5
+        },
+        "storm_balanced_rmse": 85085.45800837419
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 10
+        },
+        "storm_balanced_rmse": 110913.90199011554
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 20
+        },
+        "storm_balanced_rmse": 54746.1244877705
+      },
+      {
+        "parameters": {
+          "max_depth": 5,
+          "min_samples_leaf": 3
+        },
+        "storm_balanced_rmse": 140526.74427936634
+      },
+      {
+        "parameters": {
+          "max_depth": 5,
+          "min_samples_leaf": 5
+        },
+        "storm_balanced_rmse": 81458.06541386842
+      },
+      {
+        "parameters": {
+          "max_depth": 5,
+          "min_samples_leaf": 10
+        },
+        "storm_balanced_rmse": 109062.71073996052
+      },
+      {
+        "parameters": {
+          "max_depth": 5,
+          "min_samples_leaf": 20
+        },
+        "storm_balanced_rmse": 54745.00350876158
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 3
+        },
+        "storm_balanced_rmse": 142380.50099312697
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 5
+        },
+        "storm_balanced_rmse": 84793.84325933417
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 10
+        },
+        "storm_balanced_rmse": 109065.25024468766
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 20
+        },
+        "storm_balanced_rmse": 54745.00350876158
+      }
+    ],
+    "rf": [
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 3,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 66909.61502417213
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 3,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 72519.37911555923
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 64474.39867144083
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 67862.93194267356
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 16,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 58933.05950271281
+      },
+      {
+        "parameters": {
+          "max_depth": 3,
+          "min_samples_leaf": 16,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 55916.089196980676
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 3,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 65717.63361060311
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 3,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 73487.82640397879
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 62954.96067864624
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 8,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 67140.91544657084
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 16,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 58764.257575080235
+      },
+      {
+        "parameters": {
+          "max_depth": 6,
+          "min_samples_leaf": 16,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 55907.576747264
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 3,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 65835.87369221663
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 3,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 73098.82596027364
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 63308.36719833754
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 67071.0358870348
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 16,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 58764.257575080235
+      },
+      {
+        "parameters": {
+          "max_depth": null,
+          "min_samples_leaf": 16,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "storm_balanced_rmse": 55907.576747264
+      }
+    ]
+  },
+  "validation": {
+    "storm_balanced": {
+      "knn": {
+        "rmse": 53043.29685639737,
+        "mae": 29602.71311748449,
+        "bias": 1583.7497299974243
+      },
+      "tree": {
+        "rmse": 54745.00350876158,
+        "mae": 26018.25013663299,
+        "bias": -11694.292275656526
+      },
+      "rf": {
+        "rmse": 55907.576747264,
+        "mae": 32017.907235660063,
+        "bias": 1258.6391806548163
+      },
+      "intercept_only": {
+        "rmse": 62591.58822336281,
+        "mae": 37465.916861089034,
+        "bias": -2975.1519598039113
+      }
+    },
+    "per_storm": [
+      {
+        "storm_id": "AL012022",
+        "rows": 13,
+        "knn": {
+          "rmse": 39068.087574279074,
+          "mae": 20184.526923076926,
+          "bias": 19096.684615384616
+        },
+        "tree": {
+          "rmse": 3575.161115170523,
+          "mae": 3245.042712550607,
+          "bias": 1154.128542510121
+        },
+        "rf": {
+          "rmse": 15197.812193097758,
+          "mae": 12143.271155116652,
+          "bias": 11696.887748492256
+        },
+        "intercept_only": {
+          "rmse": 22820.681587571227,
+          "mae": 22560.940185424595,
+          "bias": 22560.940185424595
+        }
+      },
+      {
+        "storm_id": "AL032021",
+        "rows": 8,
+        "knn": {
+          "rmse": 6271.97146559472,
+          "mae": 6221.390625,
+          "bias": 6221.390625
+        },
+        "tree": {
+          "rmse": 3249.884994620452,
+          "mae": 2978.488486842105,
+          "bias": 2978.488486842105
+        },
+        "rf": {
+          "rmse": 8951.568217493164,
+          "mae": 7857.329610920395,
+          "bias": 7857.329610920395
+        },
+        "intercept_only": {
+          "rmse": 25976.895384126954,
+          "mae": 25938.113262347673,
+          "bias": 25938.113262347673
+        }
+      },
+      {
+        "storm_id": "AL042021",
+        "rows": 1,
+        "knn": {
+          "rmse": 5320.675000000001,
+          "mae": 5320.675000000001,
+          "bias": 5320.675000000001
+        },
+        "tree": {
+          "rmse": 2935.45,
+          "mae": 2935.45,
+          "bias": 2935.45
+        },
+        "rf": {
+          "rmse": 4219.017280150913,
+          "mae": 4219.017280150913,
+          "bias": 4219.017280150913
+        },
+        "intercept_only": {
+          "rmse": 26335.863262347673,
+          "mae": 26335.863262347673,
+          "bias": 26335.863262347673
+        }
+      },
+      {
+        "storm_id": "AL042022",
+        "rows": 1,
+        "knn": {
+          "rmse": 5799.5,
+          "mae": 5799.5,
+          "bias": 5799.5
+        },
+        "tree": {
+          "rmse": 6019.052631578947,
+          "mae": 6019.052631578947,
+          "bias": 6019.052631578947
+        },
+        "rf": {
+          "rmse": 6941.9704383255885,
+          "mae": 6941.9704383255885,
+          "bias": 6941.9704383255885
+        },
+        "intercept_only": {
+          "rmse": 26179.863262347673,
+          "mae": 26179.863262347673,
+          "bias": 26179.863262347673
+        }
+      },
+      {
+        "storm_id": "AL052021",
+        "rows": 9,
+        "knn": {
+          "rmse": 39782.4611396659,
+          "mae": 36721.99444444444,
+          "bias": 36721.99444444444
+        },
+        "tree": {
+          "rmse": 15518.318859526054,
+          "mae": 15229.433691756269,
+          "bias": 15229.433691756269
+        },
+        "rf": {
+          "rmse": 16603.76092630673,
+          "mae": 14877.288202423239,
+          "bias": 14877.288202423239
+        },
+        "intercept_only": {
+          "rmse": 21724.38325338367,
+          "mae": 21518.974373458783,
+          "bias": 21518.974373458783
+        }
+      },
+      {
+        "storm_id": "AL062021",
+        "rows": 2,
+        "knn": {
+          "rmse": 4711.221324700476,
+          "mae": 4559.6625,
+          "bias": 1185.362500000001
+        },
+        "tree": {
+          "rmse": 4131.815470433966,
+          "mae": 4047.5,
+          "bias": -830.4473684210534
+        },
+        "rf": {
+          "rmse": 4403.186989674957,
+          "mae": 4374.797362695013,
+          "bias": 499.20306629623565
+        },
+        "intercept_only": {
+          "rmse": 19749.562023101185,
+          "mae": 19330.363262347673,
+          "bias": 19330.363262347673
+        }
+      },
+      {
+        "storm_id": "AL082021",
+        "rows": 16,
+        "knn": {
+          "rmse": 54315.022757752355,
+          "mae": 33581.5375,
+          "bias": 28506.715625
+        },
+        "tree": {
+          "rmse": 18667.40831526693,
+          "mae": 17976.032258064515,
+          "bias": 13941.57258064516
+        },
+        "rf": {
+          "rmse": 49884.23302765464,
+          "mae": 37233.57964946843,
+          "bias": 34436.68946854322
+        },
+        "intercept_only": {
+          "rmse": 23736.103956240164,
+          "mae": 23479.380354554214,
+          "bias": 20231.113262347673
+        }
+      },
+      {
+        "storm_id": "AL092021",
+        "rows": 13,
+        "knn": {
+          "rmse": 69784.52751680111,
+          "mae": 46892.70384615385,
+          "bias": -31135.949999999997
+        },
+        "tree": {
+          "rmse": 87685.4805565327,
+          "mae": 64030.946778471814,
+          "bias": -45681.78275006418
+        },
+        "rf": {
+          "rmse": 86305.66367458669,
+          "mae": 68405.10956025188,
+          "bias": -19535.781589888007
+        },
+        "intercept_only": {
+          "rmse": 82918.73161123558,
+          "mae": 59425.03155484285,
+          "bias": -46047.59827611387
+        }
+      },
+      {
+        "storm_id": "AL092022",
+        "rows": 17,
+        "knn": {
+          "rmse": 122734.76924617506,
+          "mae": 90088.77352941176,
+          "bias": -37166.961764705884
+        },
+        "tree": {
+          "rmse": 144678.43924060743,
+          "mae": 115480.29614604461,
+          "bias": -89391.8620689655
+        },
+        "rf": {
+          "rmse": 125004.8066188202,
+          "mae": 94850.06318344764,
+          "bias": -46380.670579337515
+        },
+        "intercept_only": {
+          "rmse": 170024.5140497285,
+          "mae": 131426.7943596574,
+          "bias": -126362.13673765233
+        }
+      },
+      {
+        "storm_id": "AL142021",
+        "rows": 3,
+        "knn": {
+          "rmse": 57606.34339736742,
+          "mae": 44023.833333333336,
+          "bias": -44023.833333333336
+        },
+        "tree": {
+          "rmse": 56823.36581159041,
+          "mae": 39060.22580645161,
+          "bias": -37393.344086021505
+        },
+        "rf": {
+          "rmse": 78685.48160998114,
+          "mae": 71721.70065103276,
+          "bias": -19994.559797660117
+        },
+        "intercept_only": {
+          "rmse": 52896.874259607706,
+          "mae": 36963.71224588411,
+          "bias": -31103.80340431899
+        }
+      },
+      {
+        "storm_id": "AL172022",
+        "rows": 22,
+        "knn": {
+          "rmse": 38919.81114712054,
+          "mae": 32235.24659090909,
+          "bias": 26895.66931818182
+        },
+        "tree": {
+          "rmse": 21050.621699917367,
+          "mae": 15198.282991202346,
+          "bias": 2402.095307917886
+        },
+        "rf": {
+          "rmse": 44219.33369287601,
+          "mae": 29572.85249842818,
+          "bias": 19227.657138936767
+        },
+        "intercept_only": {
+          "rmse": 22647.36515051531,
+          "mae": 18966.049348766704,
+          "bias": 8691.6359896204
+        }
+      }
+    ],
+    "effective_scenarios": {
+      "knn": {
+        "minimum": 39.999999999999986,
+        "median": 39.99999999999999
+      },
+      "tree": {
+        "minimum": 19.999999999999996,
+        "median": 31.0
+      },
+      "rf": {
+        "minimum": 51.48070147643324,
+        "median": 81.33536714491389
+      }
+    }
+  },
+  "test": {
+    "storm_balanced": {
+      "knn": {
+        "rmse": 142507.6964694174,
+        "mae": 33071.56952308007,
+        "bias": -12304.22476885893
+      },
+      "tree": {
+        "rmse": 147556.1041547404,
+        "mae": 35114.11365406445,
+        "bias": -11636.209915969523
+      },
+      "rf": {
+        "rmse": 145246.1779923683,
+        "mae": 33987.402102522974,
+        "bias": -11207.487132004182
+      },
+      "intercept_only": {
+        "rmse": 147406.7185199138,
+        "mae": 43078.21936432004,
+        "bias": -5550.24771717834
+      }
+    },
+    "per_storm": [
+      {
+        "storm_id": "AL012024",
+        "rows": 2,
+        "knn": {
+          "rmse": 4548.223616733517,
+          "mae": 4273.712500000001,
+          "bias": 4273.712500000001
+        },
+        "tree": {
+          "rmse": 1603.8277224076694,
+          "mae": 1536.0,
+          "bias": 461.4838709677424
+        },
+        "rf": {
+          "rmse": 3011.356606550426,
+          "mae": 2274.467743822827,
+          "bias": 2274.467743822827
+        },
+        "intercept_only": {
+          "rmse": 23233.9030621636,
+          "mae": 23183.07476375848,
+          "bias": 23183.07476375848
+        }
+      },
+      {
+        "storm_id": "AL022024",
+        "rows": 12,
+        "knn": {
+          "rmse": 476273.14992495655,
+          "mae": 189121.3645833333,
+          "bias": -180906.72291666665
+        },
+        "tree": {
+          "rmse": 488850.9622664622,
+          "mae": 196958.8177083333,
+          "bias": -196789.4677083333
+        },
+        "rf": {
+          "rmse": 488230.43352759915,
+          "mae": 204703.90623826714,
+          "bias": -181848.60002023412
+        },
+        "intercept_only": {
+          "rmse": 481241.9887288103,
+          "mae": 194220.67912729306,
+          "bias": -172573.59190290817
+        }
+      },
+      {
+        "storm_id": "AL032025",
+        "rows": 1,
+        "knn": {
+          "rmse": 4682.975,
+          "mae": 4682.975,
+          "bias": 4682.975
+        },
+        "tree": {
+          "rmse": 2896.4838709677424,
+          "mae": 2896.4838709677424,
+          "bias": 2896.4838709677424
+        },
+        "rf": {
+          "rmse": 3651.1401754529343,
+          "mae": 3651.1401754529343,
+          "bias": 3651.1401754529343
+        },
+        "intercept_only": {
+          "rmse": 25618.07476375848,
+          "mae": 25618.07476375848,
+          "bias": 25618.07476375848
+        }
+      },
+      {
+        "storm_id": "AL042024",
+        "rows": 9,
+        "knn": {
+          "rmse": 11874.68825956309,
+          "mae": 6444.949999999999,
+          "bias": -3150.6944444444434
+        },
+        "tree": {
+          "rmse": 15704.174079084161,
+          "mae": 9126.411738351253,
+          "bias": -9126.411738351253
+        },
+        "rf": {
+          "rmse": 13026.277891370673,
+          "mae": 7110.7496517170275,
+          "bias": -6805.075971152463
+        },
+        "intercept_only": {
+          "rmse": 19434.500378291043,
+          "mae": 19135.502594034373,
+          "bias": 14372.408097091811
+        }
+      },
+      {
+        "storm_id": "AL062024",
+        "rows": 3,
+        "knn": {
+          "rmse": 20405.448002729157,
+          "mae": 19625.816666666666,
+          "bias": 19625.816666666666
+        },
+        "tree": {
+          "rmse": 7125.172786350628,
+          "mae": 7109.21875,
+          "bias": 7109.21875
+        },
+        "rf": {
+          "rmse": 16653.63912269961,
+          "mae": 16521.95303882769,
+          "bias": 16521.95303882769
+        },
+        "intercept_only": {
+          "rmse": 26437.370093608883,
+          "mae": 26433.07476375848,
+          "bias": 26433.07476375848
+        }
+      },
+      {
+        "storm_id": "AL082024",
+        "rows": 3,
+        "knn": {
+          "rmse": 2097.5926490264974,
+          "mae": 1757.6666666666665,
+          "bias": 1757.6666666666665
+        },
+        "tree": {
+          "rmse": 3792.1419600856516,
+          "mae": 3475.9559139784947,
+          "bias": 156.68924731182824
+        },
+        "rf": {
+          "rmse": 5002.5092320338,
+          "mae": 4603.698785847683,
+          "bias": 3376.8059463135237
+        },
+        "intercept_only": {
+          "rmse": 24129.68987518781,
+          "mae": 24021.07476375848,
+          "bias": 24021.07476375848
+        }
+      },
+      {
+        "storm_id": "AL092023",
+        "rows": 2,
+        "knn": {
+          "rmse": 8746.38724769047,
+          "mae": 7503.2125,
+          "bias": -4494.5625
+        },
+        "tree": {
+          "rmse": 10836.62544702462,
+          "mae": 7856.28125,
+          "bias": -7856.28125
+        },
+        "rf": {
+          "rmse": 10169.129413250244,
+          "mae": 7571.009531375727,
+          "bias": -6789.035844598932
+        },
+        "intercept_only": {
+          "rmse": 18213.697489959482,
+          "mae": 16614.07476375848,
+          "bias": 16614.07476375848
+        }
+      },
+      {
+        "storm_id": "AL092024",
+        "rows": 40,
+        "knn": {
+          "rmse": 54157.512752710354,
+          "mae": 28945.360625,
+          "bias": -11997.135624999999
+        },
+        "tree": {
+          "rmse": 62360.57418601515,
+          "mae": 36205.8384375,
+          "bias": -13073.377187499998
+        },
+        "rf": {
+          "rmse": 56862.704282179824,
+          "mae": 30636.04952749621,
+          "bias": -16360.595021602665
+        },
+        "intercept_only": {
+          "rmse": 58505.58029626282,
+          "mae": 32386.5149527517,
+          "bias": -12263.57523624152
+        }
+      },
+      {
+        "storm_id": "AL092025",
+        "rows": 1,
+        "knn": {
+          "rmse": 24430.725000000002,
+          "mae": 24430.725000000002,
+          "bias": 24430.725000000002
+        },
+        "tree": {
+          "rmse": 25620.925000000003,
+          "mae": 25620.925000000003,
+          "bias": 25620.925000000003
+        },
+        "rf": {
+          "rmse": 21291.11282488842,
+          "mae": 21291.11282488842,
+          "bias": 21291.11282488842
+        },
+        "intercept_only": {
+          "rmse": 26906.07476375848,
+          "mae": 26906.07476375848,
+          "bias": 26906.07476375848
+        }
+      },
+      {
+        "storm_id": "AL102023",
+        "rows": 8,
+        "knn": {
+          "rmse": 41308.46291178571,
+          "mae": 33199.76875,
+          "bias": 24740.737500000003
+        },
+        "tree": {
+          "rmse": 78470.53864097412,
+          "mae": 52883.903125000004,
+          "bias": 50209.134375
+        },
+        "rf": {
+          "rmse": 57741.01312842493,
+          "mae": 47429.66119203391,
+          "bias": 41091.063507688676
+        },
+        "intercept_only": {
+          "rmse": 15068.214240371666,
+          "mae": 12868.43107281886,
+          "bias": 10514.94976375848
+        }
+      },
+      {
+        "storm_id": "AL142024",
+        "rows": 34,
+        "knn": {
+          "rmse": 103076.39264650749,
+          "mae": 61046.66323529412,
+          "bias": -42439.83382352941
+        },
+        "tree": {
+          "rmse": 105571.66979968698,
+          "mae": 74853.49894957984,
+          "bias": -1711.3361869747994
+        },
+        "rf": {
+          "rmse": 84321.7431687258,
+          "mae": 55096.76246553883,
+          "bias": -17851.396018463354
+        },
+        "intercept_only": {
+          "rmse": 144673.38606373142,
+          "mae": 89932.53683418868,
+          "bias": -75048.13111859447
+        }
+      },
+      {
+        "storm_id": "AL162023",
+        "rows": 36,
+        "knn": {
+          "rmse": 17979.84006819484,
+          "mae": 15826.618750000001,
+          "bias": 15826.618750000001
+        },
+        "tree": {
+          "rmse": 3153.318385648301,
+          "mae": 2846.029105062724,
+          "bias": 2468.419965277778
+        },
+        "rf": {
+          "rmse": 7729.673076017976,
+          "mae": 6958.314055007297,
+          "bias": 6958.314055007297
+        },
+        "intercept_only": {
+          "rmse": 25691.27679314416,
+          "mae": 25619.51920820292,
+          "bias": 25619.51920820292
+        }
+      }
+    ],
+    "effective_scenarios": {
+      "knn": {
+        "minimum": 39.999999999999986,
+        "median": 39.99999999999999
+      },
+      "tree": {
+        "minimum": 19.999999999999993,
+        "median": 31.0
+      },
+      "rf": {
+        "minimum": 48.56387551636601,
+        "median": 76.54815503827697
+      }
+    }
+  }
+}

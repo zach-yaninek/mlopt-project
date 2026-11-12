@@ -1,0 +1,11 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+
+/outage_data/
+/nhc_data/
+/hurricane_ian/tl_2022_us_county.zip
+/hurricane_ian/AL092022_Ian.pdf
+/MIT 15.095 Project Proposal - *.docx

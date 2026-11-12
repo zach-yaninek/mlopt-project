@@ -1,0 +1,134 @@
+{
+  "assumptions": {
+    "customers_per_crew": 1000,
+    "fleet_budget": 25,
+    "shortage_cost": 4,
+    "idle_cost": 1
+  },
+  "splits": {
+    "train": {
+      "years": [
+        2015,
+        2020
+      ],
+      "input_rows": 965,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 8,
+        "overlapping_outage_window": 0,
+        "missing_peak": 40,
+        "insufficient_observation_coverage": 751,
+        "missing_population": 0
+      },
+      "input_storms": 39,
+      "included_rows": 166,
+      "included_storms": 30
+    },
+    "validation": {
+      "years": [
+        2021,
+        2022
+      ],
+      "input_rows": 270,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 3,
+        "overlapping_outage_window": 0,
+        "missing_peak": 1,
+        "insufficient_observation_coverage": 161,
+        "missing_population": 0
+      },
+      "input_storms": 14,
+      "included_rows": 105,
+      "included_storms": 11
+    },
+    "test": {
+      "years": [
+        2023,
+        2025
+      ],
+      "input_rows": 428,
+      "excluded_rows": {
+        "at_or_after_conus_landfall": 0,
+        "overlapping_outage_window": 0,
+        "missing_peak": 1,
+        "insufficient_observation_coverage": 276,
+        "missing_population": 0
+      },
+      "input_storms": 15,
+      "included_rows": 151,
+      "included_storms": 12
+    }
+  },
+  "benchmarks": {
+    "validation": {
+      "unconditional_loss": 1555.6952782517656,
+      "oracle_loss": 1516.8414545454546
+    },
+    "test": {
+      "unconditional_loss": 2599.1434924491537,
+      "oracle_loss": 2562.3039999999996
+    }
+  },
+  "models": {
+    "knn": {
+      "parameters": {
+        "k": 15
+      },
+      "validation_candidates": 6,
+      "validation_mean_realized_storm_loss": 1541.0050909090912,
+      "validation_prescriptiveness": 0.3780885879782333,
+      "validation_weight_points": {
+        "min": 15,
+        "median": 15.0,
+        "max": 15
+      },
+      "test_mean_realized_storm_loss": 2589.4542500000002,
+      "test_prescriptiveness": 0.26301237625698964
+    },
+    "tree": {
+      "parameters": {
+        "max_depth": 2,
+        "min_samples_leaf": 10
+      },
+      "validation_candidates": 20,
+      "validation_mean_realized_storm_loss": 1543.8262727272734,
+      "validation_prescriptiveness": 0.3054784418184386,
+      "validation_weight_points": {
+        "min": 10,
+        "median": 137.0,
+        "max": 137
+      },
+      "test_mean_realized_storm_loss": 2594.606916666667,
+      "test_prescriptiveness": 0.12314436168598075
+    },
+    "rf": {
+      "parameters": {
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "validation_candidates": 18,
+      "validation_mean_realized_storm_loss": 1542.5899090909102,
+      "validation_prescriptiveness": 0.3372993417563351,
+      "validation_weight_points": {
+        "min": 70,
+        "median": 98.0,
+        "max": 130
+      },
+      "test_mean_realized_storm_loss": 2585.637083333334,
+      "test_prescriptiveness": 0.36662853415967295
+    },
+    "ridge": {
+      "parameters": {
+        "alpha": 3.0
+      },
+      "selection_criterion": "storm-balanced forecast RMSE",
+      "validation_candidates": 10,
+      "validation_weight_points": null,
+      "validation_mean_realized_storm_loss": 1545.1498674258632,
+      "validation_prescriptiveness": 0.2714124330622683,
+      "test_mean_realized_storm_loss": 2594.3687595394804,
+      "test_prescriptiveness": 0.12960908504001178
+    }
+  }
+}

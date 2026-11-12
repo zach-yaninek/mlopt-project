@@ -1,0 +1,14 @@
+# MLOPT project
+
+This project uses hurricane forecasts and reported electricity outages to evaluate how to allocate a limited fleet of restoration crews.
+
+- [Data and historical join](notebooks/01_data_and_join.ipynb) documents the county–storm dataset and the Hurricane Ian pilot.
+- [Forecast models](notebooks/02_forecast_models.ipynb) and [model diagnostics](notebooks/03_model_diagnostics.ipynb) cover the regression and neighborhood models.
+- [Crew allocation](notebooks/04_crew_allocation_proposal.ipynb) compares the allocation policies, including the continuous squared-error and SPO+ models.
+- [Pipeline notes](storm_join/README.md) describe the source data, eligibility rules, and model fitting splits.
+
+The notebooks display saved results and figures from [storm_join/results](storm_join/results). Use Python 3.13 with Jupyter, pandas, NumPy, and Matplotlib to rerun the analysis cells. The notebooks identify the additional dependencies for rebuilding models.
+
+To rebuild the historical join, put the annual [EAGLE-I outage CSVs](https://doi.org/10.6084/m9.figshare.24237376) in `outage_data/` and the [NHC Atlantic A-deck archives](https://ftp.nhc.noaa.gov/atcf/archive/) for 2015–2025 in `nhc_data/atcf/`. The county boundaries, population, and best-track inputs used by the join are in `storm_join/inputs/`.
+
+To rebuild the Ian pilot, place [the 2022 TIGER/Line county ZIP](https://www2.census.gov/geo/tiger/TIGER2022/COUNTY/tl_2022_us_county.zip) in `hurricane_ian/` and the 2022 outage CSV in `outage_data/`. The pilot's advisory wind polygons and its derived county table are included.

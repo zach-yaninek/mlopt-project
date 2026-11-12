@@ -1,0 +1,178 @@
+"""Fit Lecture 10 neighbor-weighted outage forecasts and export scenarios.
+
+Run from the project root with `python -m storm_join.neighbor_prediction`.
+The input, eligibility filters, features, chronological splits, and
+storm-balanced error metrics are shared with the regularized regressions.
+"""
+
+import argparse
+import csv
+import json
+from itertools import chain, product
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+
+from .neighbors import fit_neighbors
+from .regression import FEATURE_NAMES, RESULTS, errors, evaluate, load_splits, modeling_arrays, prediction_rows
+
+
+GRIDS = {
+    "knn": [{"k": k} for k in (5, 10, 15, 25, 40, 60)],
+    "tree": [
+        {"max_depth": depth, "min_samples_leaf": leaf}
+        for depth, leaf in product((1, 2, 3, 5, None), (3, 5, 10, 20))
+    ],
+    "rf": [
+        {"max_depth": depth, "min_samples_leaf": leaf, "max_features": features, "n_estimators": 300}
+        for depth, leaf, features in product((3, 6, None), (3, 8, 16), (0.5, 0.8))
+    ],
+}
+SEED = 0
+
+
+def feature_views(fit, query):
+    """Fit Euclidean distance scales on the fitting rows only."""
+    scaler = StandardScaler().fit(fit)
+    return {"knn": (scaler.transform(fit), scaler.transform(query)), "tree": (fit, query), "rf": (fit, query)}
+
+
+def fit_weights(name, parameters, views, target):
+    """Return the conditional empirical probabilities for every query row."""
+    fit, query = views[name]
+    model = fit_neighbors(name, fit, target, random_state=SEED, **parameters)
+    weights = model.weights(query)
+    if (weights.shape != (len(query), len(fit)) or not np.all(np.isfinite(weights))
+            or np.any(weights < 0) or not np.allclose(weights.sum(axis=1), 1, rtol=0, atol=1e-12)):
+        raise ValueError(f"Invalid {name} scenario weights")
+    return weights
+
+
+def select_models(views, fit_target, validation_target, validation_storm_weights):
+    """Tune each model against validation storm-balanced RMSE."""
+    selected, scores, validation_weights = {}, {}, {}
+    for name, grid in GRIDS.items():
+        best = float("inf")
+        scores[name] = []
+        for parameters in grid:
+            if parameters.get("k", 0) > len(fit_target):
+                continue
+            weights = fit_weights(name, parameters, views, fit_target)
+            rmse = errors(validation_target, weights @ fit_target, validation_storm_weights)["rmse"]
+            scores[name].append({"parameters": parameters, "storm_balanced_rmse": rmse})
+            if rmse < best:
+                best = rmse
+                selected[name] = parameters
+                validation_weights[name] = weights
+        if name not in selected:
+            raise ValueError(f"No {name} candidates fit the training sample")
+    return selected, scores, validation_weights
+
+
+def score_split(rows, actual, fit_target, fit_storm_weights, scenario_weights):
+    """Score weighted means and report the effective number of scenarios."""
+    predictions = {name: weights @ fit_target for name, weights in scenario_weights.items()}
+    predictions["intercept_only"] = np.full(len(rows), fit_storm_weights @ fit_target)
+    report = evaluate(rows, actual, predictions)
+    report["effective_scenarios"] = {}
+    for name, weights in scenario_weights.items():
+        effective = 1 / np.sum(weights**2, axis=1)
+        report["effective_scenarios"][name] = {"minimum": float(effective.min()), "median": float(np.median(effective))}
+    return predictions, report
+
+
+def scenario_rows(split, query_rows, fitting_rows, weights_by_model):
+    """Yield nonzero weights keyed by held-out county–storm and training scenario."""
+    for name, matrix in weights_by_model.items():
+        for query_index, scenario_index in zip(*np.nonzero(matrix)):
+            query = query_rows[query_index]
+            scenario = fitting_rows[scenario_index]
+            yield {
+                "split": split,
+                "model": name,
+                "query_storm_id": query["storm_id"],
+                "query_fips_code": query["fips_code"],
+                "scenario_storm_id": scenario["storm_id"],
+                "scenario_fips_code": scenario["fips_code"],
+                "scenario_peak_customers_out": scenario["peak_customers_out"],
+                "weight": float(matrix[query_index, scenario_index]),
+            }
+
+
+def write_csv(path, rows):
+    """Write records without materializing the long table of nonzero weights."""
+    rows = iter(rows)
+    first = next(rows)
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(first))
+        writer.writeheader()
+        writer.writerow(first)
+        writer.writerows(rows)
+
+
+def run(input_path, output_dir):
+    """Fit and tune on earlier storms, then export validation and test scenarios."""
+    splits, audit, outside = load_splits(input_path)
+    train = splits["train"]
+    validation = splits["validation"]
+    test = splits["test"]
+    train_x, train_y, train_storm_weights = modeling_arrays(train)
+    val_x, val_y, val_storm_weights = modeling_arrays(validation)
+    selected, scores, val_weights = select_models(feature_views(train_x, val_x), train_y, val_y, val_storm_weights)
+    val_predictions, val_report = score_split(validation, val_y, train_y, train_storm_weights, val_weights)
+
+    refit = train + validation
+    refit_x, refit_y, refit_storm_weights = modeling_arrays(refit)
+    test_x, test_y, _ = modeling_arrays(test)
+    test_views = feature_views(refit_x, test_x)
+    test_weights = {name: fit_weights(name, params, test_views, refit_y) for name, params in selected.items()}
+    test_predictions, test_report = score_split(test, test_y, refit_y, refit_storm_weights, test_weights)
+    metrics = {
+        "target": "peak_customers_out",
+        "feature_names": list(FEATURE_NAMES),
+        "random_state": SEED,
+        "training": "equal row mass within the Lecture 10 neighborhoods, unweighted tree fitting",
+        "knn_distance": "Euclidean distance with fitting-only feature standardization",
+        "forest_weights": "average of normalized leaf memberships over the full fitting set in each tree",
+        "evaluation": "storm-balanced errors in customers out, tuning on validation RMSE",
+        "split_audit": audit,
+        "input_rows_outside_split_years": outside,
+        "selected_parameters": selected,
+        "validation_grid": scores,
+        "validation": val_report,
+        "test": test_report,
+    }
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output_dir) as temp:
+        paths = [Path(temp) / f"neighbor_{name}" for name in ("predictions.csv", "weights.csv", "metrics.json")]
+        write_csv(paths[0], chain(
+            prediction_rows("validation", validation, val_y, val_predictions),
+            prediction_rows("test", test, test_y, test_predictions),
+        ))
+        write_csv(paths[1], chain(
+            scenario_rows("validation", validation, train, val_weights),
+            scenario_rows("test", test, refit, test_weights),
+        ))
+        paths[2].write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for path in paths:
+            path.replace(output_dir / path.name)
+    return metrics
+
+
+def main():
+    """Fit all three methods and print the held-out RMSE."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
+    parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    args = parser.parse_args()
+    metrics = run(args.input, args.output_dir)
+    print("Test storm-balanced RMSE in customers out")
+    for name, model_errors in metrics["test"]["storm_balanced"].items():
+        print(f"  {name}: {model_errors['rmse']:,.0f}")
+
+
+if __name__ == "__main__":
+    main()
