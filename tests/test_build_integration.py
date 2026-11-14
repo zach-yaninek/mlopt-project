@@ -34,17 +34,45 @@ def adeck_lines():
                        + ", ".join(f"{r:4d}" for r in radii))
 
 
+COVERAGE_START = datetime(2019, 11, 1, tzinfo=UTC)
+COVERAGE_END = datetime(2021, 1, 1, tzinfo=UTC)
+
+
 def write_outages(directory, records):
+    """Write extracts, county-day summaries, and dense nationwide coverage for 2019 and 2020."""
     for year in (2019, 2020):
         rows = sorted((r for r in records if r[1].year == year), key=lambda r: (r[1], r[0]))
-        if year == 2020:
-            with gzip.open(directory / f"eaglei_outages_{year}.csv.gz", "wt") as stream:
-                stream.write(HEADER + "\n")
-                stream.writelines(f"{fips},County,State,{count},{moment:%Y-%m-%d %H:%M:%S}\n" for fips, moment, count in rows)
+        with gzip.open(directory / f"eaglei_outages_{year}.csv.gz", "wt") as stream:
+            stream.write(HEADER + "\n")
+            stream.writelines(f"{fips},County,State,{count},{moment:%Y-%m-%d %H:%M:%S}\n" for fips, moment, count in rows)
         days = Counter((fips, moment.date().isoformat()) for fips, moment, _ in rows)
         with gzip.open(directory / f"county_day_{year}.csv.gz", "wt") as stream:
             stream.write(DAY_HEADER + "\n")
             stream.writelines(f"{fips},{day},{n},0,0,,\n" for (fips, day), n in sorted(days.items()))
+        moment = max(COVERAGE_START, datetime(year, 1, 1, tzinfo=UTC))
+        with gzip.open(directory / f"coverage_{year}.csv.gz", "wt") as stream:
+            stream.write("quarter_hour_utc,records\n")
+            while moment < min(COVERAGE_END, datetime(year + 1, 1, 1, tzinfo=UTC)):
+                stream.write(f"{moment:%Y-%m-%d %H:%M},500\n")
+                moment += timedelta(minutes=15)
+
+
+def escambia_storm():
+    """Continuous records rising to 200,000 at 2020-09-16T12Z, a blank slot, then gradual restoration."""
+    records, moment = [], datetime(2020, 9, 14, tzinfo=UTC)
+    peak = datetime(2020, 9, 16, 12, tzinfo=UTC)
+    while moment < datetime(2020, 9, 19, 12, tzinfo=UTC):
+        hours = (moment - peak).total_seconds() / 3600
+        if hours < 0:
+            records.append(("12033", moment, int(1_000 + 150_000 * (1 + hours / 60))))
+        elif hours == 0:
+            records.append(("12033", moment, 200_000))
+        elif hours == 0.25:
+            records.append(("12033", moment, ""))
+        else:
+            records.append(("12033", moment, max(40, int(180_000 * (1 - hours / 66)))))
+        moment += timedelta(minutes=15)
+    return records
 
 
 @pytest.fixture(scope="module")
@@ -63,16 +91,13 @@ def built(tmp_path_factory):
     assert "12033" in roster  # Escambia, which Sally's Alabama landfall hit after the old 96-hour window
 
     tracked_quiet, untracked = [fips for fips in roster if fips != "12033"][:2]
-    records = [(fips, datetime(2019, 12, 1, 6, tzinfo=UTC), 3) for fips in roster if fips != untracked]
-    for i in range(7 * 96):  # Escambia background: 15 customers in two of every three baseline slots
+    records = [(fips, datetime(2020, 9, 1, 6, tzinfo=UTC), 3) for fips in roster if fips != untracked]
+    records.append((untracked, datetime(2019, 12, 1, 6, tzinfo=UTC), 3))  # coverage lapsed months before the storm
+    for i in range(7 * 96):  # Escambia background: 15 customers in two of every three slots of the last week
         if i % 3:
             records.append(("12033", ISSUE - timedelta(days=7) + timedelta(minutes=15 * i), 15))
-    records += [
-        ("12033", datetime(2020, 9, 13, 6, tzinfo=UTC), 900),
-        ("12033", datetime(2020, 9, 16, 12, tzinfo=UTC), 200_000),  # after 2020-09-16T03Z, the old window end
-        ("12033", datetime(2020, 9, 16, 12, 15, tzinfo=UTC), ""),
-        (untracked, datetime(2020, 9, 14, 0, tzinfo=UTC), 400),
-    ]
+    records += [("12033", datetime(2020, 9, 13, 6, tzinfo=UTC), 900), *escambia_storm(),
+                (untracked, datetime(2020, 9, 14, 0, tzinfo=UTC), 400)]
     write_outages(eaglei, records)
     (eaglei / "aux").mkdir()
     (eaglei / "aux" / "MCC.csv").write_text("County_FIPS,Customers\n12033,160000\n")
@@ -94,25 +119,35 @@ def built(tmp_path_factory):
 def test_escambia_label_uses_storm_anchored_window(built):
     rows, *_ = built
     escambia = rows["12033"]
-    assert escambia["outage_window_rule"] == "exposure_plus_72h"
+    assert escambia["outage_window_rule"] == "exposure_plus_72h" and escambia["best_track_available"] == "1"
     assert escambia["outage_window_end_exclusive_utc"] > "2020-09-19T00:00:00Z"
-    assert escambia["peak_customers_out"] == "200000"
+    assert escambia["peak_customers_out"] == "200000" and escambia["feed_gap"] == ""
     assert escambia["first_peak_utc"] == "2020-09-16T12:00:00Z"
-    assert escambia["baseline_customers_out"] == "15"
+    assert escambia["background_peak_customers_out"] == "15"  # high quantile of 21 quiet days and 7 days at 15
+    assert escambia["baseline_median_customers_out"] == "15"
     assert escambia["peak_excess_customers_out"] == "199985"
-    assert escambia["missing_count_intervals"] == "1"
-    assert escambia["county_tracked"] == "1"
+    assert escambia["missing_count_intervals"] == "1" and escambia["collection_gap_intervals"] == "0"
+    assert escambia["county_tracked"] == "1" and escambia["recent_record_days"] == "8"
     assert escambia["customers_served"] == "160000" and escambia["customers_source"] == "eaglei_aux:MCC.csv"
 
 
 def test_quiet_and_untracked_counties(built):
     rows, quiet, untracked, _ = built
-    assert rows[quiet]["county_tracked"] == "1"
+    assert rows[quiet]["county_tracked"] == "1" and rows[quiet]["feed_gap"] == ""
     assert rows[quiet]["peak_customers_out"] == "0" and rows[quiet]["peak_excess_customers_out"] == "0"
-    assert rows[untracked]["county_tracked"] == "0" and rows[untracked]["prior_record_days"] == "0"
+    assert rows[untracked]["county_tracked"] == "0" and rows[untracked]["recent_record_days"] == "0"
+    assert rows[untracked]["prior_record_days"] == "1"  # tracked last December, silent since
     assert rows[untracked]["peak_customers_out"] == "" and rows[untracked]["peak_excess_customers_out"] == ""
     assert rows[untracked]["reported_intervals"] == "1"  # still audited, but not labeled
     assert rows[quiet]["customers_source"].startswith("population_2010_x_")
+
+
+def test_roster_is_written_for_the_extractor(built):
+    rows, _, _, eaglei = built
+    with (eaglei.parent / "results" / "roster.csv").open() as stream:
+        roster = list(csv.DictReader(stream))
+    assert {row["fips_code"] for row in roster} == set(rows)
+    assert {row["decision_issued_utc"] for row in roster} == {"2020-09-12T03:00:00Z"}
 
 
 def test_forecast_track_features_present_and_dead_features_removed(built):

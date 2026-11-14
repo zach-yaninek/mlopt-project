@@ -59,7 +59,7 @@ def style_axis(ax):
 def comparison(neighbor_metrics, regression_metrics):
     """Compare identical test rows using the saved storm-balanced errors."""
     results = {**regression_metrics["test"]["storm_balanced"], **neighbor_metrics["test"]["storm_balanced"]}
-    models = {**MODELS, "intercept_only": ("Constant forecast", CONSTANT)}
+    models = {**MODELS, "intercept_only": ("Constant fraction", CONSTANT)}
     labels = [label for label, _ in models.values()]
     y = np.arange(len(models))
     fig, axes = plt.subplots(1, 2, figsize=(11.6, 5.9), sharey=True)
@@ -94,7 +94,7 @@ def comparison(neighbor_metrics, regression_metrics):
     fig.legend(handles=[
         Line2D([], [], color=NEIGHBORS["knn"][1], marker="o", linestyle="none", label="Neighbor models"),
         Line2D([], [], color=REGRESSIONS["ridge"][1], marker="s", linestyle="none", label="Regularized regressions"),
-        Line2D([], [], color=CONSTANT, linestyle=(0, (4, 3)), label="Constant forecast"),
+        Line2D([], [], color=CONSTANT, linestyle=(0, (4, 3)), label="Constant fraction"),
     ], loc="lower center", bbox_to_anchor=(0.56, 0.025), ncol=3, frameon=False, fontsize=9, labelcolor=MUTED)
     return fig
 
@@ -105,18 +105,18 @@ def forecast_check(rows, extreme, storm_names):
     fig.subplots_adjust(left=0.092, right=0.966, top=0.788, bottom=0.175, wspace=0.18, hspace=0.3)
     heading(fig, "Predicted versus observed peak outages",
             "Each dot is one held-out county–storm   ·   Peaks net of the pre-storm baseline   ·   Logarithmic above 100")
-    actual = np.array([int(row["actual_peak_customers_out"]) for row in rows])
-    max_actual = int(extreme["actual_peak_customers_out"])
+    actual = np.array([int(row["actual_excess_customers_out"]) for row in rows])
+    max_actual = int(extreme["actual_excess_customers_out"])
     ticks = [0, 100, 1_000, 10_000, 100_000, 1_000_000]
     predictions = {
-        key: np.array([float(row[f"{key}_predicted_peak_customers_out"]) for row in rows]) for key in MODELS
+        key: np.array([float(row[f"{key}_predicted_excess_customers_out"]) for row in rows]) for key in MODELS
     }
     limit = max(actual.max(), *(values.max() for values in predictions.values())) * 1.36
     for ax, (key, (label, color)) in zip(axes.flat, MODELS.items()):
         ax.plot([0, limit], [0, limit], linestyle=(0, (4, 3)), color=CONSTANT, linewidth=1.15)
         marker = "s" if key in REGRESSIONS else "o"
         ax.scatter(actual, predictions[key], s=23, color=color, marker=marker, alpha=0.45, linewidths=0)
-        peak_prediction = float(extreme[f"{key}_predicted_peak_customers_out"])
+        peak_prediction = float(extreme[f"{key}_predicted_excess_customers_out"])
         ax.scatter(max_actual, peak_prediction, s=62, color=HIGHLIGHT, marker="D",
                    edgecolors="white", linewidths=0.95, zorder=4)
         ax.annotate(f"{peak_prediction / 1000:.1f}k", (max_actual, peak_prediction), xytext=(-6, -15),
@@ -130,8 +130,8 @@ def forecast_check(rows, extreme, storm_names):
         ax.grid(color=GRID, linewidth=0.8)
         style_axis(ax)
 
-    fig.supylabel("Predicted peak customers out", x=0.031, y=0.48, fontsize=10, color=MUTED)
-    fig.supxlabel("Observed peak customers out", y=0.102, fontsize=10, color=MUTED)
+    fig.supylabel("Predicted excess customers out", x=0.031, y=0.48, fontsize=10, color=MUTED)
+    fig.supxlabel("Observed excess customers out", y=0.102, fontsize=10, color=MUTED)
     storm_name = storm_names[extreme["storm_id"]]
     fig.legend(handles=[
         Line2D([], [], color=NEIGHBORS["knn"][1], marker="o", linestyle="none", label="Neighbor models"),
@@ -151,7 +151,7 @@ def scenario_distributions(cases, storm_names):
         for row in csv.DictReader(stream):
             key = (row["query_storm_id"], row["query_fips_code"])
             if row["split"] == "test" and key in targets:
-                scenarios[*key, row["model"]].append((float(row["scenario_peak_customers_out"]), float(row["weight"])))
+                scenarios[*key, row["model"]].append((float(row["scenario_excess_customers_out"]), float(row["weight"])))
 
     fig, (curves, points) = plt.subplots(2, 2, figsize=(11.6, 7.0), sharex="col", sharey="row",
                                         gridspec_kw={"height_ratios": (4.1, 1.25)})
@@ -159,8 +159,8 @@ def scenario_distributions(cases, storm_names):
     heading(fig, "Weighted scenarios and linear point forecasts",
             "Curves show the share of scenario weight at or below each outage count. Squares show single forecasts.")
     largest_value = max(max(outcome for outcome, _ in values) for values in scenarios.values())
-    case_peaks = [int(row["actual_peak_customers_out"]) for row in cases]
-    linear_forecasts = [[float(row[f"{model}_predicted_peak_customers_out"]) for model in REGRESSIONS] for row in cases]
+    case_peaks = [int(row["actual_excess_customers_out"]) for row in cases]
+    linear_forecasts = [[float(row[f"{model}_predicted_excess_customers_out"]) for model in REGRESSIONS] for row in cases]
     limit = max(largest_value, *case_peaks, *map(max, linear_forecasts)) * 1.36
     subtitles = ("Median observed test row", "Largest observed test row")
     for index, (ax, row, subtitle, alignment) in enumerate(zip(curves, cases, subtitles, ("left", "right"))):
@@ -196,7 +196,7 @@ def scenario_distributions(cases, storm_names):
         style_axis(point_ax)
 
     curves[0].set_ylabel("Cumulative scenario weight", fontsize=10, color=MUTED)
-    fig.supxlabel("Peak customers out", y=0.106, fontsize=10, color=MUTED)
+    fig.supxlabel("Excess customers out", y=0.106, fontsize=10, color=MUTED)
     lines, _ = curves[0].get_legend_handles_labels()
     fig.legend(handles=[
         *lines,
@@ -221,12 +221,12 @@ def main():
     neighbor = test_predictions("neighbor_predictions.csv")
     regression = test_predictions("regression_predictions.csv")
     if neighbor.keys() != regression.keys() or any(
-            row["actual_peak_customers_out"] != regression[key]["actual_peak_customers_out"]
+            row["actual_excess_customers_out"] != regression[key]["actual_excess_customers_out"]
             for key, row in neighbor.items()):
         raise ValueError("Neighbor and regularized models use different test outcomes")
     rows = sorted(
         ({**row, **regression[key]} for key, row in neighbor.items()),
-        key=lambda row: (int(row["actual_peak_customers_out"]), row["storm_id"], row["fips_code"]),
+        key=lambda row: (int(row["actual_excess_customers_out"]), row["storm_id"], row["fips_code"]),
     )
     with (RESULTS / "storm_screen.csv").open(newline="", encoding="utf-8") as stream:
         names = {row["storm_id"]: row["storm_name"].title() or row["storm_id"] for row in csv.DictReader(stream)}

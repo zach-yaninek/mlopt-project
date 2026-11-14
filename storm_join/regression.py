@@ -51,6 +51,7 @@ EXCLUSIONS = (
     "at_or_after_conus_landfall",
     "overlapping_outage_window",
     "untracked_county",
+    "feed_gap",
     "unknown_outcome",
     "no_clean_baseline",
     "missing_customers",
@@ -178,6 +179,14 @@ def features_for(row):
     )
 
 
+def _positive(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return False
+    return np.isfinite(number) and number > 0
+
+
 def exclusion_reason(row):
     """Assign one auditable reason to each excluded row in declared priority order."""
     flags = {name: row[name] for name in ("issue_at_or_after_conus_landfall", "overlapping_outage_window", "county_tracked")}
@@ -187,9 +196,10 @@ def exclusion_reason(row):
         flags["issue_at_or_after_conus_landfall"] == "1",
         flags["overlapping_outage_window"] == "1",
         flags["county_tracked"] == "0",
+        bool(row["feed_gap"]),
         not row["peak_customers_out"],
-        not row["baseline_customers_out"],
-        not row[EXPOSURE],
+        not row["background_peak_customers_out"],
+        not _positive(row[EXPOSURE]),
     )
     return next((reason for reason, excluded in zip(EXCLUSIONS, checks) if excluded), None)
 
@@ -280,14 +290,14 @@ def prediction_rows(split, rows, actual, exposure, fraction_predictions):
             "reported_intervals": row["reported_intervals"],
             "expected_intervals": row["expected_intervals"],
             "customers_served": int(served),
-            "actual_peak_customers_out": int(observed),
+            "actual_excess_customers_out": int(observed),
             "actual_fraction_out": float(min(observed / served, 1)),
             **{
                 field: value
                 for name, predicted in fraction_predictions.items()
                 for field, value in (
                     (f"{name}_predicted_fraction_out", float(predicted[index])),
-                    (f"{name}_predicted_peak_customers_out", float(predicted[index] * served)),
+                    (f"{name}_predicted_excess_customers_out", float(predicted[index] * served)),
                 )
             },
         }
@@ -306,11 +316,12 @@ def run(input_path, output_dir):
         candidates = [{"alpha": alpha, **extra} for alpha in ALPHAS for extra in extra_parameters]
         scores = []
         for parameters in candidates:
-            model = train_fit(name, parameters)
-            score = errors(val_fraction, np.minimum(model.predict(val_x), 1), val_weight)["rmse"]
-            scores.append({"parameters": parameters, "storm_balanced_fraction_rmse": score})
+            predicted = np.minimum(train_fit(name, parameters).predict(val_x), 1)
+            scores.append({"parameters": parameters,
+                           "storm_balanced_rmse": errors(val_y, predicted * val_n, val_weight)["rmse"],
+                           "storm_balanced_fraction_rmse": errors(val_fraction, predicted, val_weight)["rmse"]})
         val_scores[name] = scores
-        selected[name] = min(scores, key=lambda item: item["storm_balanced_fraction_rmse"])["parameters"]
+        selected[name] = min(scores, key=lambda item: item["storm_balanced_rmse"])["parameters"]
         validation_models[name] = train_fit(name, selected[name])
     val_predictions = predict_models(validation_models, val_x)
 
@@ -325,7 +336,10 @@ def run(input_path, output_dir):
         "target": TARGET,
         "modeled_quantity": f"{TARGET} / {EXPOSURE}, capped at one",
         "fitting": "equal total weight per storm, weighted feature and target scaling on the fitting rows only",
-        "selection": "storm-balanced validation RMSE of the fraction of customers out",
+        "selection": "storm-balanced validation RMSE in customers out; fraction-scale RMSE recorded alongside",
+        "capped_fraction_rows": {split: int(np.sum(np.asarray([float(row[TARGET]) for row in rows])
+                                                   > exposure_array(rows)))
+                                 for split, rows in splits.items()},
         "evaluation": "forecast fractions clipped to [0, 1]; top-level errors in customers out, "
                       "fraction-scale errors under 'fraction'",
         "feature_names": list(FEATURE_NAMES),

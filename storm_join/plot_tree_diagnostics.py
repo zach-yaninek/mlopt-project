@@ -58,7 +58,7 @@ def cart_tree(model, sample):
         left, right = tree.children_left[node], tree.children_right[node]
         count = tree.n_node_samples[node]
         if left == right:
-            label = f"{tree.value[node, 0, 0]:,.0f} out\nn = {count}"
+            label = f"{tree.value[node, 0, 0]:.1%} out\nn = {count}"
             face, edge = LEAF_FILL, LEAF_EDGE
         else:
             for child in (left, right):
@@ -76,7 +76,7 @@ def cart_tree(model, sample):
     ax.set_axis_off()
     fig.legend(handles=[
         Patch(facecolor=BRANCH_FILL, edgecolor=BRANCH_EDGE, label="Split condition"),
-        Patch(facecolor=LEAF_FILL, edgecolor=LEAF_EDGE, label="Leaf mean, customers out"),
+        Patch(facecolor=LEAF_FILL, edgecolor=LEAF_EDGE, label="Leaf mean, share of customers out"),
     ], loc="lower left", bbox_to_anchor=(0.05, 0.052), ncol=2, frameon=False, fontsize=10, labelcolor=MUTED)
     fig.text(0.055, 0.032, "Follow the left branch when the condition holds. n counts fitting rows. Values are rounded.",
              fontsize=10, color=MUTED)

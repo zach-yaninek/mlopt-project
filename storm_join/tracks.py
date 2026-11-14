@@ -6,6 +6,8 @@ input.
 """
 
 import csv
+import math
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -21,6 +23,7 @@ _PROJECT = Transformer.from_crs(4326, 5070, always_xy=True)
 _GEOD = Geod(ellps="WGS84")
 ISSUE_TAU_HOURS = 3
 EXPOSURE_CENTER_METERS = 100_000
+NAUTICAL_MILE_METERS = 1852
 TIE_METERS = 1.0
 MIN_WINDOW = timedelta(hours=96)
 POST_EXPOSURE = timedelta(hours=72)
@@ -84,8 +87,17 @@ def forecast_track_features(forecast, counties):
     return features
 
 
-def read_best_tracks(path, storm_ids):
-    """Read every HURDAT2 fix for the requested storms, sorted by time."""
+def read_best_tracks(path, storm_ids=None, seasons=None):
+    """Read every HURDAT2 fix for the requested storms, sorted by time.
+
+    ``storm_ids`` selects storms by ATCF identifier. Without it, every Atlantic
+    storm whose identifier year is in ``seasons`` is read.
+    """
+    def wanted(storm_id):
+        if storm_ids is not None:
+            return storm_id in storm_ids
+        return seasons is None or int(storm_id[-4:]) in seasons
+
     tracks, storm_id = {}, None
     with open(path, newline="") as stream:
         for row in csv.reader(stream, skipinitialspace=True):
@@ -94,7 +106,7 @@ def read_best_tracks(path, storm_ids):
             if row[0].startswith("AL"):
                 storm_id = row[0].strip()
                 continue
-            if storm_id not in storm_ids:
+            if not wanted(storm_id):
                 continue
             radii = tuple(int(value) for value in row[8:12])
             tracks.setdefault(storm_id, []).append(BestTrackFix(
@@ -108,21 +120,20 @@ def read_best_tracks(path, storm_ids):
     return tracks
 
 
-def last_exposures(fixes, issue, roster, counties, county_index):
-    """Return the last hourly best-track time each roster county is exposed.
+def exposure_times(fixes, counties, county_index, candidates):
+    """Return the sorted hourly best-track times at which each candidate county is exposed.
 
-    A county is exposed when the interpolated 34-knot footprint covers part of
-    it or the center passes within 100 km. Hours run from the decision issue
-    through the 240-hour window cap.
+    Hours run over the whole track on the UTC hour grid. A county is exposed
+    when the interpolated 34-knot footprint covers part of it or the center
+    passes within 100 km. Hours too far from every candidate are skipped.
     """
-    roster = set(roster)
+    candidates = {int(index) for index in candidates}
+    if not fixes or not candidates:
+        return {}
     seconds = np.array([fix.time.timestamp() for fix in fixes])
-    last = {}
-    for hour in range(int(MAX_WINDOW.total_seconds() // 3600) + 1):
-        moment = issue + timedelta(hours=hour)
-        stamp = moment.timestamp()
-        if not len(fixes) or stamp < seconds[0] or stamp > seconds[-1]:
-            continue
+    times = defaultdict(list)
+    for stamp in range(math.ceil(seconds[0] / 3600) * 3600, math.floor(seconds[-1] / 3600) * 3600 + 1, 3600):
+        moment = datetime.fromtimestamp(stamp, UTC)
         left = int(min(np.searchsorted(seconds, stamp, side="right") - 1, len(fixes) - 1))
         right = min(left + 1, len(fixes) - 1)
         span = seconds[right] - seconds[left]
@@ -130,19 +141,35 @@ def last_exposures(fixes, issue, roster, counties, county_index):
         before, after = fixes[left], fixes[right]
         longitude = before.longitude + weight * (after.longitude - before.longitude)
         latitude = before.latitude + weight * (after.latitude - before.latitude)
-        x, y = _PROJECT.transform(longitude, latitude)
-        exposed = {int(index) for index in county_index.query(
-            Point(x, y), predicate="dwithin", distance=EXPOSURE_CENTER_METERS)} & roster
+        radii = None
         if before.radii_34_nm is not None and after.radii_34_nm is not None:
             radii = tuple(a + weight * (b - a) for a, b in zip(before.radii_34_nm, after.radii_34_nm))
-            if any(radius > 0 for radius in radii):
-                polygon = wind_polygon(WindRadii(moment, 0, 34, longitude, latitude, radii, 0))
-                for index in county_index.query(polygon, predicate="intersects"):
-                    index = int(index)
-                    if index in roster and index not in exposed and counties[index].geometry.intersection(polygon).area > 0:
-                        exposed.add(index)
+        reach = max(EXPOSURE_CENTER_METERS, max(radii or (0,)) * NAUTICAL_MILE_METERS)
+        center = Point(*_PROJECT.transform(longitude, latitude))
+        if not candidates.intersection(int(index) for index in county_index.query(
+                center, predicate="dwithin", distance=1.1 * reach + 10_000)):
+            continue
+        exposed = {int(index) for index in county_index.query(
+            center, predicate="dwithin", distance=EXPOSURE_CENTER_METERS)} & candidates
+        if radii is not None and any(radius > 0 for radius in radii):
+            polygon = wind_polygon(WindRadii(moment, 0, 34, longitude, latitude, radii, 0))
+            for index in county_index.query(polygon, predicate="intersects"):
+                index = int(index)
+                if index in candidates and index not in exposed and counties[index].geometry.intersection(polygon).area > 0:
+                    exposed.add(index)
         for index in exposed:
-            last[index] = moment
+            times[index].append(moment)
+    return dict(times)
+
+
+def last_exposures(fixes, issue, roster, counties, county_index):
+    """Return the last hourly best-track time each roster county is exposed, from issue to the window cap."""
+    cap = issue + MAX_WINDOW
+    last = {}
+    for index, times in exposure_times(fixes, counties, county_index, roster).items():
+        inside = [moment for moment in times if issue <= moment <= cap]
+        if inside:
+            last[index] = inside[-1]
     return last
 
 

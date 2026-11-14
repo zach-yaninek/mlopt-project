@@ -55,9 +55,10 @@ def fit_weights(name, parameters, views, target):
     return weights
 
 
-def select_models(views, fit_fraction, validation_fraction, validation_storm_weights):
-    """Tune each model against validation storm-balanced RMSE of the fraction out."""
+def select_models(views, fit_fraction, validation_customers, validation_exposure, validation_storm_weights):
+    """Tune each model against validation storm-balanced RMSE in customers out."""
     selected, scores, validation_weights = {}, {}, {}
+    validation_fraction = fraction_out(validation_customers, validation_exposure)
     for name, grid in GRIDS.items():
         best = float("inf")
         scores[name] = []
@@ -65,8 +66,12 @@ def select_models(views, fit_fraction, validation_fraction, validation_storm_wei
             if parameters.get("k", 0) > len(fit_fraction):
                 continue
             weights = fit_weights(name, parameters, views, fit_fraction)
-            rmse = errors(validation_fraction, weights @ fit_fraction, validation_storm_weights)["rmse"]
-            scores[name].append({"parameters": parameters, "storm_balanced_fraction_rmse": rmse})
+            predicted = weights @ fit_fraction
+            rmse = errors(validation_customers, predicted * validation_exposure, validation_storm_weights)["rmse"]
+            scores[name].append({
+                "parameters": parameters, "storm_balanced_rmse": rmse,
+                "storm_balanced_fraction_rmse": errors(validation_fraction, predicted, validation_storm_weights)["rmse"],
+            })
             if rmse < best:
                 best = rmse
                 selected[name] = parameters
@@ -101,9 +106,9 @@ def scenario_rows(split, query_rows, query_exposure, fitting_rows, fit_fraction,
                 "query_fips_code": query["fips_code"],
                 "scenario_storm_id": scenario["storm_id"],
                 "scenario_fips_code": scenario["fips_code"],
-                "scenario_source_peak_customers_out": scenario[TARGET],
+                "scenario_source_excess_customers_out": scenario[TARGET],
                 "scenario_fraction_out": float(fit_fraction[scenario_index]),
-                "scenario_peak_customers_out": float(fit_fraction[scenario_index] * query_exposure[query_index]),
+                "scenario_excess_customers_out": float(fit_fraction[scenario_index] * query_exposure[query_index]),
                 "weight": float(matrix[query_index, scenario_index]),
             }
 
@@ -130,7 +135,7 @@ def run(input_path, output_dir):
     train_n, val_n = exposure_array(train), exposure_array(validation)
     train_f = fraction_out(train_y, train_n)
     selected, scores, val_weights = select_models(
-        feature_views(train_x, val_x), train_f, fraction_out(val_y, val_n), val_storm_weights)
+        feature_views(train_x, val_x), train_f, val_y, val_n, val_storm_weights)
     val_predictions, val_report = score_split(validation, val_y, val_n, train_f, train_storm_weights, val_weights)
 
     refit = train + validation
@@ -151,7 +156,7 @@ def run(input_path, output_dir):
         "forest_weights": "average of normalized leaf memberships over the full fitting set in each tree",
         "scenarios": "each neighbor's fraction out times the query county's customers served",
         "evaluation": "storm-balanced errors in customers out, with fraction-scale errors under 'fraction'; "
-                      "tuning on validation fraction RMSE",
+                      "tuning on validation RMSE in customers out",
         "split_audit": audit,
         "input_rows_outside_split_years": outside,
         "selected_parameters": selected,

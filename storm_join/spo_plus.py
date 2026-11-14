@@ -9,8 +9,9 @@ import argparse
 import contextlib
 import io
 import json
+import platform
 from dataclasses import dataclass
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +35,20 @@ EPOCHS = (50, 100, 200)
 LEARNING_RATES = (0.003, 0.01)
 L2_PENALTIES = (0.0, 0.001, 0.01)
 SEED = 0
-POLICIES = ("knn", "tree", "rf", "ridge", "spo_plus", "unconditional")
+POLICIES = ("knn", "tree", "rf", "ridge", "spo_plus", "size_only", "unconditional")
+COSTS = {"budget": FLEET_BUDGET, "step": STEP, "shortage_cost": SHORTAGE_COST, "idle_cost": IDLE_COST}
+
+
+def recorded_environment(packages):
+    """Record the interpreter, platform, and package versions behind a run; missing packages are None."""
+    versions = {}
+    for name in packages:
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = None
+    return {"python": platform.python_version(), "platform": platform.platform(),
+            "machine": platform.machine(), **versions}
 
 
 @dataclass
@@ -63,7 +77,7 @@ class DecisionBlock:
             features.extend(features_for(row) for row in counties)
             peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in counties])
             demand = peak / CUSTOMERS_PER_CREW
-            cost = marginal_costs(demand, np.isfinite(peak), budget=FLEET_BUDGET, step=STEP)
+            cost = marginal_costs(demand, np.isfinite(peak), **COSTS)
             oracle = oracles.setdefault(n, CrewGridOracle(n, budget=FLEET_BUDGET, step=STEP))
             oracle.setObj(cost.ravel())
             solution, objective = oracle.solve()
@@ -125,11 +139,11 @@ def loss_groups(block):
 
 
 def initialize_linear(eligible):
-    """Start from the storm-balanced historical mean marginal-cost profile."""
+    """Start from the storm-balanced historical mean marginal-cost profile, the unconditional policy's costs."""
     torch.manual_seed(SEED)
     model = torch.nn.Linear(len(FEATURE_NAMES), int(FLEET_BUDGET / STEP))
     _, target, weights = modeling_arrays(eligible)
-    initial_cost = weights @ marginal_costs(target / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP)
+    initial_cost = weights @ marginal_costs(target / CUSTOMERS_PER_CREW, **COSTS)
     with torch.no_grad():
         model.weight.zero_()
         model.bias.copy_(torch.as_tensor(initial_cost, dtype=torch.float32))
@@ -182,7 +196,7 @@ def expected_marginal_costs(weights, fractions, customers):
     for row, (county_weights, served) in enumerate(zip(weights, customers, strict=True)):
         support = np.flatnonzero(county_weights > 0)
         demand = fractions[support] * served / CUSTOMERS_PER_CREW
-        costs[row] = county_weights[support] @ marginal_costs(demand, budget=FLEET_BUDGET, step=STEP)
+        costs[row] = county_weights[support] @ marginal_costs(demand, **COSTS)
     return costs
 
 
@@ -191,14 +205,20 @@ def weight_dispatch(weights, fractions, customers, block):
     return block.allocate(expected_marginal_costs(weights, fractions, customers))
 
 
-def unconditional_grid_dispatch(prior, fractions, customers, block):
-    """Apply the pooled storm-balanced fraction distribution to every county on the grid."""
+def size_only_grid_dispatch(prior, fractions, customers, block):
+    """Apply the pooled storm-balanced fraction distribution, scaled by customers, to every county on the grid."""
     return weight_dispatch(np.tile(prior, (len(customers), 1)), fractions, customers, block)
+
+
+def unconditional_grid_dispatch(prior, crews, block):
+    """Covariate-free benchmark: every county gets the pooled storm-balanced distribution of excess demand."""
+    profile = prior @ marginal_costs(crews, **COSTS)
+    return block.allocate(np.tile(profile, (len(block.features), 1)))
 
 
 def ridge_dispatch(forecast, block):
     """Retain Ridge's proportional tie rule as closely as the grid permits."""
-    profiles = marginal_costs(forecast / CUSTOMERS_PER_CREW, budget=FLEET_BUDGET, step=STEP)
+    profiles = marginal_costs(forecast / CUSTOMERS_PER_CREW, **COSTS)
     reference = point_forecast_dispatch(forecast, block.rosters)
     return block.allocate(profiles, reference=reference)
 
@@ -216,7 +236,7 @@ def run(input_path, output_dir):
     validation = DecisionBlock.build(rosters["validation"], eligible["validation"])
 
     # These guards cover all query counties, including those without usable labels.
-    (fit_x, fractions, prior), (query_x, customers) = forecast_design(eligible["train"], validation.rosters)
+    (fit_x, fractions, prior, crews), (query_x, customers) = forecast_design(eligible["train"], validation.rosters)
     views = feature_views(fit_x, query_x)
     cohort_candidates, selected, validation_plans, support = [], {}, {}, {}
     print("Tuning the cohort on the common quarter-crew grid", flush=True)
@@ -236,7 +256,9 @@ def run(input_path, output_dir):
                 support[name] = {"min": int(count.min()), "median": float(np.median(count)), "max": int(count.max())}
     ridge_fraction, selected["ridge"] = ridge_fraction_forecast(fit_x, fractions, prior, eligible["validation"], query_x)
     validation_plans["ridge"] = ridge_dispatch(ridge_fraction * customers, validation)
-    validation_plans["unconditional"] = unconditional_grid_dispatch(prior, fractions, customers, validation)
+    validation_plans["size_only"] = size_only_grid_dispatch(prior, fractions, customers, validation)
+    validation_plans["unconditional"] = unconditional_grid_dispatch(prior, crews, validation)
+    selected["size_only"] = None
 
     spo_candidates, history = [], []
     for learning_rate in LEARNING_RATES:
@@ -270,7 +292,7 @@ def run(input_path, output_dir):
     )
 
     # Test outcomes are used only after all settings and refit epochs are fixed.
-    (fit_x, fractions, prior), (query_x, customers) = forecast_design(train_validation_rows, rosters["test"])
+    (fit_x, fractions, prior, crews), (query_x, customers) = forecast_design(train_validation_rows, rosters["test"])
     test = DecisionBlock.build(rosters["test"], eligible["test"])
     views = feature_views(fit_x, query_x)
     test_plans = {
@@ -280,17 +302,19 @@ def run(input_path, output_dir):
     ridge_fraction, _ = ridge_fraction_forecast(fit_x, fractions, prior, None, query_x, selected["ridge"])
     test_plans["ridge"] = ridge_dispatch(ridge_fraction * customers, test)
     test_plans["spo_plus"] = linear_dispatch(model, scaler, test)
-    test_plans["unconditional"] = unconditional_grid_dispatch(prior, fractions, customers, test)
+    test_plans["size_only"] = size_only_grid_dispatch(prior, fractions, customers, test)
+    test_plans["unconditional"] = unconditional_grid_dispatch(prior, crews, test)
     test_scores = test.score(np.array([test_plans[name] for name in POLICIES]))
     test_losses, test_oracle = mean_scores(test_scores)
     report = {
         "assumptions": {"customers_per_crew": CUSTOMERS_PER_CREW, "fleet_budget": FLEET_BUDGET,
                         "shortage_cost": SHORTAGE_COST, "idle_cost": IDLE_COST, "crew_step": STEP},
         "splits": audit,
-        "versions": {name: version(name) for name in ("torch", "pyepo", "numpy", "scikit-learn")},
+        "environment": recorded_environment(("torch", "pyepo", "numpy", "scikit-learn", "scipy")),
         "seed": SEED,
         "plot_subtitle": "Common quarter-crew grid · validation selection and held-out test",
-        "plot_note": "P = 0 matches the unconditional policy. P = 1 reaches perfect foresight on scored counties.",
+        "plot_note": "P = 0 matches the covariate-free unconditional policy. "
+                     "P = 1 reaches perfect foresight on scored counties.",
         "benchmarks": {
             "validation": {"unconditional_loss": float(validation_losses[-1]), "oracle_loss": validation_oracle},
             "test": {"unconditional_loss": float(test_losses[-1]), "oracle_loss": test_oracle},
@@ -306,8 +330,8 @@ def run(input_path, output_dir):
     for i, name in enumerate(POLICIES[:-1]):
         report["models"][name] = {
             "parameters": selected[name],
-            "selection_criterion": ("storm-balanced validation RMSE of the fraction of customers out" if name == "ridge"
-                                    else "mean realized validation storm loss"),
+            "selection_criterion": {"ridge": "storm-balanced validation RMSE in customers out",
+                                    "size_only": None}.get(name, "mean realized validation storm loss"),
             "validation_mean_realized_storm_loss": float(validation_losses[i]),
             "validation_prescriptiveness": prescriptiveness(validation_losses[i], validation_losses[-1], validation_oracle),
             "test_mean_realized_storm_loss": float(test_losses[i]),
@@ -340,7 +364,7 @@ def run(input_path, output_dir):
             peak = test_labels.get((storm, row["fips_code"]))
             county_rows.append({
                 "storm_id": storm, "storm_name": row["storm_name"], "fips_code": row["fips_code"], "county": row["county"],
-                "scored": peak is not None, "observed_peak_customers_out": peak,
+                "scored": peak is not None, "observed_excess_customers_out": peak,
                 **{f"{name}_crews": float(test_plans[name][start + i]) for name in POLICIES},
                 "oracle_crews": float(oracle_plan[i]),
             })

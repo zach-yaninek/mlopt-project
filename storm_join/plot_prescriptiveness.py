@@ -13,7 +13,8 @@ from .plot_results import MaxNLocator, heading, np, plt, style_axis
 
 SUMMARY = RESULTS / "expected_allocation_summary.json"
 OUTPUT = PLOTS / "08_prescriptiveness.png"
-MODEL_LABELS = {name: label for name, (label, _) in NEIGHBORS.items()} | {"ridge": REGRESSIONS["ridge"][0]}
+MODEL_LABELS = ({name: label for name, (label, _) in NEIGHBORS.items()} | {"ridge": REGRESSIONS["ridge"][0]}
+                | {"size_only": "County size only"})
 SPLITS = (
     ("validation", "Validation", "#778da8", -0.16),
     ("test", "Held-out test", "#087c73", 0.16),
@@ -23,7 +24,11 @@ SPLITS = (
 def prescriptiveness_chart(summary):
     """Return grouped validation and test bars around their common zero line."""
     has_spo_plus = "spo_plus" in summary["models"]
-    labels = {**MODEL_LABELS, "spo_plus": "SPO+ linear*"} if has_spo_plus else MODEL_LABELS
+    labels = MODEL_LABELS
+    if has_spo_plus:
+        labels = {key: value for key, value in MODEL_LABELS.items() if key != "size_only"}
+        labels |= {"spo_plus": "SPO+ linear*", "size_only": MODEL_LABELS["size_only"]}
+    labels = {key: value for key, value in labels.items() if key in summary["models"]}
     values = {
         split: np.array([summary["models"][model][f"{split}_prescriptiveness"] for model in labels])
         for split, _, _, _ in SPLITS
@@ -61,7 +66,8 @@ def prescriptiveness_chart(summary):
     ax.set_xlabel("Coefficient P", color=MUTED, fontsize=10, labelpad=10)
     ax.legend(loc="lower left", bbox_to_anchor=(0, 1.065), ncol=2, frameon=False, labelcolor=MUTED,
               borderaxespad=0, fontsize=10, handlelength=1.25)
-    note = summary.get("plot_note", "P = 0 matches the unconditional policy. P = 1 reaches perfect foresight on scored counties.")
+    note = summary.get("plot_note", "P = 0 matches the covariate-free unconditional policy. "
+                                    "P = 1 reaches perfect foresight on scored counties.")
     if has_spo_plus:
         note = "* SPO+ uses quarter-crew increments. All policies and benchmarks shown use that grid.\n" + note
     fig.text(0.055, 0.05 if has_spo_plus else 0.07, note, fontsize=9, color=MUTED, linespacing=1.5)

@@ -33,7 +33,7 @@ def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
     monkeypatch.setattr(spo_plus, "L2_PENALTIES", (0.0,))
     spo_plus.run(county_storm_csv, tmp_path)
     summary = json.loads((tmp_path / "spo_plus_summary.json").read_text())
-    assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "spo_plus"}
+    assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "spo_plus", "size_only"}
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"] - 1e-9
 

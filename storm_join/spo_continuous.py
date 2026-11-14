@@ -9,7 +9,6 @@ import argparse
 import json
 from contextlib import ExitStack
 from dataclasses import dataclass
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +21,7 @@ from .allocation_backtest import (
 from .neighbor_prediction import write_csv
 from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, storm_weights
 from .spo_continuous_oracle import ContinuousCrewOracle
-from .spo_plus import fit_scaler, loss_groups
+from .spo_plus import fit_scaler, loss_groups, recorded_environment
 
 
 METHODS = ("mse", "spo_plus")
@@ -192,7 +191,7 @@ def compare(input_path):
     torch.set_num_threads(1)
     eligible, audit, _ = load_splits(input_path)
     rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
-    (_, train_fractions, train_prior), (_, validation_customers) = forecast_design(eligible["train"], rosters["validation"])
+    (_, _, train_prior, train_crews), _ = forecast_design(eligible["train"], rosters["validation"])
     train_knots = fitting_knots(eligible["train"])
     grid_rows, history, selected, validation_plans = [], [], {}, {}
     with ExitStack() as stack:
@@ -217,10 +216,10 @@ def compare(input_path):
             validation_plans[method] = plan
             grid_rows.extend({**row, "selected": row is chosen} for row, _ in candidates)
         validation = evaluate(query, eligible["validation"], validation_plans,
-                              unconditional_dispatch(train_fractions, train_prior, query.rosters, validation_customers))
+                              unconditional_dispatch(train_crews, train_prior, query.rosters))
 
     refit_labels = eligible["train"] + eligible["validation"]
-    (_, refit_fractions, refit_prior), (_, test_customers) = forecast_design(refit_labels, rosters["test"])
+    (_, _, refit_prior, refit_crews), _ = forecast_design(refit_labels, rosters["test"])
     refit_knots = fitting_knots(refit_labels)
     refit_rosters = {**rosters["train"], **rosters["validation"]}
     estimates, test_plans = {}, {}
@@ -239,14 +238,14 @@ def compare(input_path):
             estimates[method] = {"coefficients": model.weight.detach().numpy().tolist(),
                                  "intercepts": model.bias.detach().numpy().tolist()}
         test = evaluate(query, eligible["test"], test_plans,
-                        unconditional_dispatch(refit_fractions, refit_prior, query.rosters, test_customers))
+                        unconditional_dispatch(refit_crews, refit_prior, query.rosters))
 
     evaluations = {"validation": validation, "test": test}
     report = {
         "assumptions": {"fleet_budget": FLEET_BUDGET, "shortage_cost": SHORTAGE_COST,
                         "idle_cost": IDLE_COST, "customers_per_crew": CUSTOMERS_PER_CREW, "cost_scale": COST_SCALE},
         "splits": audit,
-        "versions": {name: version(name) for name in ("torch", "pyepo", "numpy", "gurobipy")},
+        "environment": recorded_environment(("torch", "pyepo", "numpy", "numba", "scipy", "gurobipy")),
         "seed": SEED,
         "fitting_knots": {"train": train_knots.tolist(), "refit": refit_knots.tolist()},
         "benchmarks": {split: {"unconditional_loss": float(means[-1]), "oracle_loss": oracle}

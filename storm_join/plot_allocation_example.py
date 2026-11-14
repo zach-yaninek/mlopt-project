@@ -129,7 +129,7 @@ def plot_allocation_example(rows):
     crew = {name: np.array([float(row[field]) for row in rows]) for name, field in CREW_FIELDS.items()}
     scored = np.array([str(row["scored"]).lower() in {"true", "1"} for row in rows])
     observed = np.array([
-        float(row["observed_peak_customers_out"]) if included else np.nan
+        float(row["observed_excess_customers_out"]) if included else np.nan
         for row, included in zip(rows, scored, strict=True)
     ])
     oracle_crews = np.array([float(row["oracle_crews"]) for row in rows])

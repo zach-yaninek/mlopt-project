@@ -143,3 +143,34 @@ def test_hourly_grid_uses_fractional_last_hour_safely():
     assert features["fcst_closest_approach_hours"] == 0.0
     assert features["fcst_forward_speed_kmh"] == 0.0
     assert np.isfinite(features["fcst_closest_approach_km"])
+
+
+def test_laura_inside_marco_windows_is_flagged(conus):
+    """Laura (AL132020) hit Jefferson and Lafourche, which only Marco (AL142020) rostered, inside Marco's windows."""
+    from storm_join.build import exposure_periods
+
+    counties, tree, index = conus
+    season = tracks.read_best_tracks(BEST_TRACKS, seasons=range(2020, 2021))
+    parishes = [index["22051"], index["22057"]]
+    exposures = {storm: tracks.exposure_times(fixes, counties, tree, parishes) for storm, fixes in season.items()}
+    issue = datetime(2020, 8, 22, 21, tzinfo=UTC)  # Marco's decision
+    for parish in parishes:
+        marco = [moment for moment in exposures["AL142020"][parish] if moment >= issue]
+        end, rule = tracks.outcome_window_end(issue, marco[-1])
+        assert rule == "exposure_plus_72h" and end >= datetime(2020, 8, 28, 8, tzinfo=UTC)
+        periods, overlapping = exposure_periods("AL142020", parish, issue, end, exposures)
+        assert overlapping == {"AL132020"}
+        laura = exposures["AL132020"][parish]
+        assert (laura[0], laura[-1] + tracks.POST_EXPOSURE) in periods
+        assert all(low >= issue for low, _ in periods)  # Cristobal in June is outside the 28-day background
+
+
+def test_exposure_times_match_last_exposures(conus):
+    counties, tree, index = conus
+    sally = tracks.read_best_tracks(BEST_TRACKS, {"AL192020"})["AL192020"]
+    issue = datetime(2020, 9, 12, 3, tzinfo=UTC)
+    roster = [index["01003"], index["12033"], index["12113"]]
+    times = tracks.exposure_times(sally, counties, tree, roster)
+    last = tracks.last_exposures(sally, issue, roster, counties, tree)
+    assert set(last) == set(times) and all(times[county][-1] == last[county] for county in last)
+    assert all(moment.minute == 0 for county_times in times.values() for moment in county_times)

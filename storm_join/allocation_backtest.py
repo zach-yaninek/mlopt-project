@@ -4,7 +4,14 @@ Run from the project root with `python -m storm_join.allocation_backtest`.
 Each county's scenarios are its neighbors' fractions of customers out, scaled
 by the county's customers served. The default solver is exact for the
 separable expected loss. Pass ``--solver julia`` to solve the same LPs with
-JuMP and a licensed Gurobi installation instead.
+JuMP and a licensed Gurobi installation instead; on tied problems it may
+return a different optimal plan.
+
+Prescriptiveness is measured against the covariate-free policy of Bertsimas
+and Kallus: every county receives the same pooled distribution of excess
+demand. The size-only policy, which scales the pooled distribution of
+fractions out by each county's customers served, is reported as a policy of
+its own, so its P shows what county size alone is worth.
 """
 
 import argparse
@@ -50,8 +57,8 @@ def forecast_rosters(input_path, years):
 def forecast_design(fit_rows, rosters):
     """Align fitting arrays with the full query roster and verify chronology.
 
-    Returns the fitting features, fractions of customers out, and storm
-    weights, then the query features and customers served.
+    Returns the fitting features, fractions of customers out, storm weights,
+    and excess demand in crews, then the query features and customers served.
     """
     query_rows = [row for counties in rosters.values() for row in counties]
     latest_outcome = max(datetime.fromisoformat(row["outage_window_end_exclusive_utc"]) for row in fit_rows)
@@ -60,7 +67,8 @@ def forecast_design(fit_rows, rosters):
         raise ValueError("Each fitting outcome must close before the query block and belong to a prior storm")
     features, customers, prior = modeling_arrays(fit_rows)
     query_x = np.asarray([features_for(row) for row in query_rows])
-    return (features, fraction_out(customers, exposure_array(fit_rows)), prior), (query_x, exposure_array(query_rows))
+    fraction = fraction_out(customers, exposure_array(fit_rows))
+    return (features, fraction, prior, customers / CUSTOMERS_PER_CREW), (query_x, exposure_array(query_rows))
 
 
 def scenario_distributions(fit_fraction, weights, query_customers):
@@ -78,32 +86,35 @@ def expected_loss_dispatch(distributions, budget=FLEET_BUDGET, shortage=SHORTAGE
     Each county's expected shortage and idle loss is convex and piecewise
     linear, with slope ``-shortage + (shortage + idle) * P(D <= z)`` just above
     ``z``. Filling the most negative slopes first is exact for this separable
-    problem and stops at each county's critical fractile. Among equal slopes,
-    the county with the larger expected demand goes first, then roster order.
+    problem and stops at each county's critical fractile. Segments with equal
+    slopes share whatever fleet remains in proportion to their lengths, so
+    tied counties are treated alike regardless of roster order.
     """
     segments = []
     for county, (demand, probability) in enumerate(distributions):
         order = np.argsort(demand, kind="stable")
         demand, probability = np.asarray(demand)[order], np.asarray(probability)[order]
         probability = probability / probability.sum()
-        mean = float(demand @ probability)
         cumulative, start = 0.0, 0.0
         for point, mass in zip(demand, probability):
             if point > start:
                 slope = round(-shortage + (shortage + idle) * cumulative, 12)
                 if slope < 0:
-                    segments.append((slope, -mean, county, start, point - start))
+                    segments.append((slope, county, point - start))
                 start = point
             cumulative += mass
     segments.sort()
     allocation = np.zeros(len(distributions))
     remaining = float(budget)
-    for _, _, county, _, length in segments:
+    for _, tied in groupby(segments, key=lambda segment: segment[0]):
         if remaining <= 0:
             break
-        take = min(length, remaining)
-        allocation[county] += take
-        remaining -= take
+        tied = list(tied)
+        total = sum(length for _, _, length in tied)
+        share = min(1.0, remaining / total)
+        for _, county, length in tied:
+            allocation[county] += share * length
+        remaining -= share * total
     return allocation
 
 
@@ -160,7 +171,14 @@ def solve_allocations(fit_fraction, weights, rosters, query_customers, solver="p
     return np.maximum(plans, 0)
 
 
-def unconditional_dispatch(fit_fraction, prior, rosters, query_customers):
+def unconditional_dispatch(fit_crews, prior, rosters):
+    """Covariate-free benchmark: every county gets the pooled storm-balanced distribution of excess demand."""
+    counties = sum(len(roster) for roster in rosters.values())
+    return solve_allocations(fit_crews, [np.tile(prior, (counties, 1))], rosters,
+                             np.full(counties, float(CUSTOMERS_PER_CREW)))[0]
+
+
+def size_only_dispatch(fit_fraction, prior, rosters, query_customers):
     """Give every county the pooled storm-balanced fraction distribution, scaled by its customers."""
     weights = np.tile(prior, (len(query_customers), 1))
     return solve_allocations(fit_fraction, [weights], rosters, query_customers)[0]
@@ -181,14 +199,14 @@ def point_forecast_dispatch(forecast, rosters):
 
 
 def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, query_x, parameters=None):
-    """Fit Ridge on fractions, choosing alpha by validation fraction RMSE unless given."""
+    """Fit Ridge on fractions, choosing alpha by validation RMSE in customers out unless given."""
     fit = prepare_fit(fit_x, fit_fraction, prior)
     if parameters is None:
         val_x, val_y, val_weights = modeling_arrays(eligible_validation)
-        val_fraction = fraction_out(val_y, exposure_array(eligible_validation))
+        val_n = exposure_array(eligible_validation)
         parameters = min(
             ({"alpha": alpha} for alpha in ALPHAS),
-            key=lambda p: errors(val_fraction, np.minimum(fit("ridge", p).predict(val_x), 1), val_weights)["rmse"],
+            key=lambda p: errors(val_y, np.minimum(fit("ridge", p).predict(val_x), 1) * val_n, val_weights)["rmse"],
         )
     return np.minimum(fit("ridge", parameters).predict(query_x), 1), parameters
 
@@ -247,7 +265,7 @@ def decision_rows(rosters, eligible, forecasts, dispatch):
     for i, row in enumerate(row for counties in rosters.values() for row in counties):
         yield {
             **{field: row[field] for field in fields},
-            "observed_peak_customers_out": row[TARGET],
+            "observed_excess_customers_out": row[TARGET],
             "scored": (row["storm_id"], row["fips_code"]) in scored,
             "fleet_budget": FLEET_BUDGET,
             **{f"{name}_forecast_customers_out": forecast[i] for name, forecast in forecasts.items()},
@@ -260,23 +278,22 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     eligible, audit, _ = load_splits(input_path)
     rosters = {split: forecast_rosters(input_path, SPLIT_YEARS[split]) for split in ("validation", "test")}
     settings = [(name, parameters) for name, grid in GRIDS.items() for parameters in grid]
-    policy_names = [*GRIDS, "ridge", "unconditional"]
+    policy_names = [*GRIDS, "ridge", "size_only", "unconditional"]
 
     print(f"Fitting and solving {len(settings)} candidates on the validation rosters", flush=True)
-    (train_x, fractions, prior), (validation_x, validation_customers) = forecast_design(
+    (train_x, fractions, prior, crews), (validation_x, validation_customers) = forecast_design(
         eligible["train"], rosters["validation"])
     views = feature_views(train_x, validation_x)
     weights = [fit_weights(name, parameters, views, fractions) for name, parameters in settings]
-    unconditional = np.tile(prior, (len(validation_x), 1))
-    solved = solve_allocations(fractions, [*weights, unconditional], rosters["validation"],
-                               validation_customers, solver, julia)
-    plans, baseline = solved[:-1], solved[-1]
+    plans = solve_allocations(fractions, weights, rosters["validation"], validation_customers, solver, julia)
+    size_only = size_only_dispatch(fractions, prior, rosters["validation"], validation_customers)
+    baseline = unconditional_dispatch(crews, prior, rosters["validation"])
     # Reproduce the forecast notebook's Ridge tuning on eligible validation rows.
     ridge_fraction, ridge_parameters = ridge_fraction_forecast(
         train_x, fractions, prior, eligible["validation"], validation_x)
     ridge_plan = point_forecast_dispatch(ridge_fraction * validation_customers, rosters["validation"])
     validation, _ = score_allocations(
-        rosters["validation"], eligible["validation"], np.vstack([plans, ridge_plan, baseline]),
+        rosters["validation"], eligible["validation"], np.vstack([plans, ridge_plan, size_only, baseline]),
     )
     validation_losses, validation_oracle = mean_scores(validation)
     validation_baseline = float(validation_losses[-1])
@@ -303,17 +320,17 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     print("Refitting the selected models on training and validation outcomes", flush=True)
     selected_settings = [settings[i] for i in selected_indices.values()]
     fit_rows = eligible["train"] + eligible["validation"]
-    (refit_x, fractions, prior), (test_x, test_customers) = forecast_design(fit_rows, rosters["test"])
+    (refit_x, fractions, prior, crews), (test_x, test_customers) = forecast_design(fit_rows, rosters["test"])
     views = feature_views(refit_x, test_x)
     weights = [fit_weights(name, parameters, views, fractions) for name, parameters in selected_settings]
-    unconditional = np.tile(prior, (len(test_x), 1))
-    solved = solve_allocations(fractions, [*weights, unconditional], rosters["test"], test_customers, solver, julia)
-    plans, baseline = solved[:-1], solved[-1]
+    plans = solve_allocations(fractions, weights, rosters["test"], test_customers, solver, julia)
+    size_only = size_only_dispatch(fractions, prior, rosters["test"], test_customers)
+    baseline = unconditional_dispatch(crews, prior, rosters["test"])
     ridge_fraction, _ = ridge_fraction_forecast(refit_x, fractions, prior, None, test_x, ridge_parameters)
     ridge_forecast = ridge_fraction * test_customers
     ridge_plan = point_forecast_dispatch(ridge_forecast, rosters["test"])
     test, oracle_plan = score_allocations(
-        rosters["test"], eligible["test"], np.vstack([plans, ridge_plan, baseline]),
+        rosters["test"], eligible["test"], np.vstack([plans, ridge_plan, size_only, baseline]),
     )
     test_losses, test_oracle = mean_scores(test)
     test_baseline = float(test_losses[-1])
@@ -325,7 +342,10 @@ def run(input_path, output_dir, solver="python", julia="julia"):
         "assumptions": {"customers_per_crew": CUSTOMERS_PER_CREW, "fleet_budget": FLEET_BUDGET,
                         "shortage_cost": SHORTAGE_COST, "idle_cost": IDLE_COST, "solver": solver,
                         "scenarios": "neighbor fractions of customers out times the query county's customers served",
-                        "unconditional": "pooled storm-balanced fractions times each county's customers served"},
+                        "unconditional": "covariate-free: the pooled storm-balanced distribution of excess demand "
+                                         "for every county; the P = 0 anchor",
+                        "size_only": "pooled storm-balanced fractions times each county's customers served",
+                        "ties": "equal expected-loss slopes share the remaining fleet in proportion to segment length"},
         "splits": audit,
         "benchmarks": benchmarks,
         "models": {
@@ -346,8 +366,17 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     }
     report["models"]["ridge"] = {
         "parameters": ridge_parameters,
-        "selection_criterion": "storm-balanced validation RMSE of the fraction of customers out",
+        "selection_criterion": "storm-balanced validation RMSE in customers out",
         "validation_candidates": len(ALPHAS),
+        "validation_weight_points": None,
+        "validation_mean_realized_storm_loss": float(validation_losses[-3]),
+        "validation_prescriptiveness": prescriptiveness(validation_losses[-3], validation_baseline, validation_oracle),
+        "test_mean_realized_storm_loss": float(test_losses[-3]),
+        "test_prescriptiveness": prescriptiveness(test_losses[-3], test_baseline, test_oracle),
+    }
+    report["models"]["size_only"] = {
+        "parameters": None,
+        "validation_candidates": 1,
         "validation_weight_points": None,
         "validation_mean_realized_storm_loss": float(validation_losses[-2]),
         "validation_prescriptiveness": prescriptiveness(validation_losses[-2], validation_baseline, validation_oracle),
@@ -356,7 +385,7 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     }
     storm_results = []
     for split, scores, indices in [
-        ("validation", validation, [*selected_indices.values(), len(settings), len(settings) + 1]),
+        ("validation", validation, [*selected_indices.values(), *range(len(settings), len(settings) + 3)]),
         ("test", test, range(len(policy_names))),
     ]:
         for score in scores:
@@ -375,7 +404,7 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     write_csv(output_dir / "expected_allocation_storms.csv", storm_results)
     forecasts = {name: (matrix @ fractions) * test_customers for name, matrix in zip(GRIDS, weights, strict=True)}
     forecasts["ridge"] = ridge_forecast
-    dispatch = dict(zip(policy_names, [*plans, ridge_plan, baseline], strict=True))
+    dispatch = dict(zip(policy_names, [*plans, ridge_plan, size_only, baseline], strict=True))
     dispatch["oracle"] = oracle_plan
     write_csv(output_dir / "expected_allocation_counties.csv", decision_rows(
         rosters["test"], eligible["test"], forecasts, dispatch,
