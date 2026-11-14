@@ -13,22 +13,36 @@ script writes these files under ``storm_join/inputs``:
     forecast replaced by a special advisory (``OFCO``), and the operational
     initial conditions (``CARQ``). Lines are copied verbatim.
 ``eaglei/eaglei_outages_YYYY.csv.gz``
-    Every quarter-hour record for each forecast-roster county from 35 days
-    before to 14 days after its decision advisory. Rows are copied verbatim,
-    except that a FIPS code missing its leading zero is padded.
+    Every quarter-hour record in the YYYY annual file for a forecast-roster
+    county from 35 days before to 14 days after its decision advisory. Rows
+    are copied verbatim, except that a FIPS code missing its leading zero is
+    padded. A record dated in another year stays with the file it came from.
 ``eaglei/county_day_YYYY.csv.gz``
-    For every county and UTC day with any record, nationwide: the number of
-    records, explicit zeros, and blank counts, and the daily maximum customers
-    out (and total customers, in years whose files report them).
+    For every county and UTC day with any record in the YYYY file, nationwide:
+    the number of records, explicit zeros, and blank counts, and the daily
+    maximum customers out (and total customers, in years whose files report
+    them).
+``eaglei/coverage_YYYY.csv.gz``
+    The number of records nationwide in each quarter hour of the YYYY file. A
+    quarter hour with no record anywhere marks a collection gap or the end of
+    the data, which the build treats as unknown rather than as zero outages.
 ``eaglei/aux/``
     Small auxiliary files from the EAGLE-I release, such as modeled customer
     counts, copied unchanged.
 ``eaglei/MANIFEST.json``
-    Sources, parameters, row counts, and output checksums.
+    Sources, parameters, row counts, data time ranges, anomaly counts with
+    examples, and output checksums.
 
-The roster comes from ``storm_join/results/county_storm.csv``. The decision
-rule and roster do not depend on outage data, so the windows cover any outcome
-window ending within 14 days of the decision.
+A line whose FIPS code, field count, or timestamp cannot be parsed stops the
+run, because a dropped record would otherwise read as zero customers out. Pass
+``--max-malformed`` to accept a known number of such lines. Counts that are
+not nonnegative integers are kept and reported; the build treats them as
+unknown.
+
+The roster comes from ``storm_join/results/roster.csv`` when the build has
+written it, otherwise from ``storm_join/results/county_storm.csv``. The
+decision rule and roster do not depend on outage data, so the windows cover
+any outcome window ending within 14 days of the decision.
 """
 
 import argparse
@@ -36,27 +50,34 @@ import csv
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import sys
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 
-VERSION = 1
+VERSION = 2
 LOOKBACK_DAYS = 35
 HORIZON_DAYS = 14
 SEASONS = range(2015, 2026)
 TECHNIQUES = (b"OFCL", b"OFCO", b"CARQ")
 AUX_LIMIT_BYTES = 50 * 1024 * 1024
 WARN_FILE_BYTES = 95 * 1024 * 1024
-MISSING_TOKENS = {b"", b"na", b"nan", b"null", b"none"}
+MISSING_TOKENS = frozenset({b"", b"na", b"nan", b"null", b"none"})
 ANNUAL_FILE = re.compile(r"eaglei_outages_(\d{4})\.csv(\.gz)?$")
 ADECK_FILE = re.compile(r"aal\d{2}(\d{4})\.dat\.gz$")
+GENERATED_FILE = re.compile(r"((eaglei_outages|county_day|coverage)_\d{4}\.csv\.gz|.*\.tmp|MANIFEST\.json)$")
 INVALID = -1
+QUARTERS = frozenset({b"00", b"15", b"30", b"45"})
+HOURS = frozenset(b"%02d" % hour for hour in range(24))
+EXAMPLES = 5
+DAY_HEADER = b"fips_code,date,records,zero_records,blank_records,max_customers_out,max_total_customers\n"
+COVERAGE_HEADER = b"quarter_hour_utc,records\n"
 
 
 def sha256(path):
@@ -74,9 +95,26 @@ def gzip_writer(path):
     return raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
 
 
+def check_header(header, name):
+    """Accept the documented EAGLE-I annual layouts."""
+    if (header[:3] != ["fips_code", "county", "state"]
+            or header[3:4] not in (["customers_out"], ["sum"])
+            or header[4:] not in (["run_start_time"], ["run_start_time", "total_customers"])):
+        raise ValueError(f"Unrecognized EAGLE-I header in {name}: {header}")
+    return header
+
+
+def read_header(path):
+    """Read and validate the header row of an annual file."""
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rb") as source:
+        header = next(csv.reader([source.readline().decode("utf-8-sig")]))
+    return check_header(header, path.name)
+
+
 def roster_days(roster_path, lookback_days, horizon_days):
-    """Return, per year, the county-day keys covered by any roster window."""
-    by_year = defaultdict(set)
+    """Return the county-day keys covered by any roster window, and the roster row count."""
+    keys = set()
     rows = 0
     with open(roster_path, newline="", encoding="utf-8-sig") as stream:
         for row in csv.DictReader(stream):
@@ -86,56 +124,91 @@ def roster_days(roster_path, lookback_days, horizon_days):
             day = (issue - timedelta(days=lookback_days)).date()
             last = (issue + timedelta(days=horizon_days)).date()
             while day <= last:
-                by_year[day.year].add(fips + day.isoformat().encode("ascii"))
+                keys.add(fips + day.isoformat().encode("ascii"))
                 day += timedelta(days=1)
     if not rows:
         raise ValueError(f"No roster rows in {roster_path}")
-    return by_year, rows
+    return keys, rows
 
 
 def parse_count(raw):
     """Return a nonnegative integer, None for a blank count, or INVALID."""
     if raw.isdigit():
         return int(raw)
-    token = raw.lower()
+    token = raw.strip().lower()
     if token in MISSING_TOKENS:
         return None
     try:
         value = float(token)
     except ValueError:
         return INVALID
-    if value != value or value < 0 or value != int(value):
+    if not math.isfinite(value) or value < 0 or value != int(value):
         return INVALID
     return int(value)
 
 
-def scan_year(path, year, keys, out_dir):
-    """Stream one annual file once, writing roster windows and county-day totals."""
+def quarter_hour(stamp, valid_days=None):
+    """Return ``(b'YYYY-MM-DD HH:MM', aligned)`` for a UTC timestamp, or ``(None, False)``.
+
+    A timestamp off the quarter-hour grid maps to the quarter hour containing
+    it, with ``aligned`` false. ``valid_days`` caches date checks for speed.
+    """
+    day = stamp[:10]
+    known = None if valid_days is None else valid_days.get(day)
+    if known is None:
+        try:
+            known = len(day) == 10 and day[4:5] == b"-" and day[7:8] == b"-" and bool(
+                date.fromisoformat(day.decode("ascii")))
+        except (ValueError, UnicodeDecodeError):
+            known = False
+        if valid_days is not None:
+            valid_days[day] = known
+    if (known and len(stamp) == 19 and stamp[10:11] in (b" ", b"T") and stamp[11:13] in HOURS
+            and stamp[13:14] == b":" and stamp[14:16] in QUARTERS and stamp[16:] == b":00"):
+        return day + b" " + stamp[11:16], True
+    try:
+        moment = datetime.fromisoformat(stamp.decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return None, False
+    if moment.utcoffset() not in (None, timedelta(0)):
+        return None, False
+    aligned = moment.minute % 15 == 0 and moment.second == 0 and moment.microsecond == 0
+    floor = moment.replace(minute=moment.minute - moment.minute % 15, second=0, microsecond=0, tzinfo=None)
+    return floor.strftime("%Y-%m-%d %H:%M").encode("ascii"), aligned
+
+
+def _example(stats, key, line):
+    examples = stats[key]
+    if len(examples) < EXAMPLES:
+        examples.append(line[:160].decode("utf-8", "replace").rstrip("\r\n"))
+
+
+def scan_year(path, year, header, keys, out_dir):
+    """Stream one annual file once, writing roster windows, county-day totals, and coverage."""
     opener = gzip.open if path.suffix == ".gz" else open
     window_path = out_dir / f"eaglei_outages_{year}.csv.gz"
     day_path = out_dir / f"county_day_{year}.csv.gz"
-    window_tmp = window_path.with_suffix(".tmp")
-    day_tmp = day_path.with_suffix(".tmp")
-    days = {}
-    stats = {"source": path.name, "source_bytes": path.stat().st_size, "lines": 0, "window_rows": 0,
-             "malformed_lines": 0, "invalid_counts": 0, "padded_fips_lines": 0, "other_year_lines": 0}
-    raw, window = gzip_writer(window_tmp)
+    coverage_path = out_dir / f"coverage_{year}.csv.gz"
+    days, slots, valid_days = {}, defaultdict(int), {}
+    stats = {"source": path.name, "source_bytes": path.stat().st_size, "header": header, "lines": 0,
+             "empty_lines": 0, "window_rows": 0, "malformed_lines": 0, "invalid_counts": 0,
+             "misaligned_timestamps": 0, "padded_fips_lines": 0, "other_year_lines": 0,
+             "malformed_examples": [], "invalid_count_examples": [], "misaligned_examples": []}
+    tail = len(header) - 3
+    has_total = tail == 3
+    prefix = str(year).encode("ascii")
+    raw, window = gzip_writer(window_path)
     try:
         with opener(path, "rb") as source:
-            header_line = source.readline()
-            header = next(csv.reader([header_line.decode("utf-8-sig")]))
-            if (header[:3] != ["fips_code", "county", "state"]
-                    or header[3:4] not in (["customers_out"], ["sum"])
-                    or header[4:] not in (["run_start_time"], ["run_start_time", "total_customers"])):
-                raise ValueError(f"Unrecognized EAGLE-I header in {path.name}: {header}")
-            stats["header"] = header
-            tail = len(header) - 3
-            has_total = tail == 3
+            source.readline()
             window.write(",".join(header).encode("ascii") + b"\n")
             for line in source:
                 stats["lines"] += 1
+                if len(line) <= 2 and not line.strip():
+                    stats["empty_lines"] += 1
+                    continue
                 comma = line.find(b",")
-                if comma == 5:
+                if comma == 5 and line[:5].isdigit():
                     fips = line[:5]
                 elif 0 < comma < 5 and line[:comma].isdigit():
                     fips = line[:comma].zfill(5)
@@ -143,22 +216,30 @@ def scan_year(path, year, keys, out_dir):
                     stats["padded_fips_lines"] += 1
                 else:
                     stats["malformed_lines"] += 1
+                    _example(stats, "malformed_examples", line)
                     continue
                 fields = line.rsplit(b",", tail)
                 if len(fields) != tail + 1:
                     stats["malformed_lines"] += 1
+                    _example(stats, "malformed_examples", line)
                     continue
-                stamp = fields[2].strip()
-                day = stamp[:10]
-                if len(day) != 10 or day[4:5] != b"-" or day[7:8] != b"-":
+                slot, aligned = quarter_hour(fields[2].strip(), valid_days)
+                if slot is None:
                     stats["malformed_lines"] += 1
+                    _example(stats, "malformed_examples", line)
                     continue
-                if day[:4] != str(year).encode("ascii"):
+                if not aligned:
+                    stats["misaligned_timestamps"] += 1
+                    _example(stats, "misaligned_examples", line)
+                day = slot[:10]
+                if day[:4] != prefix:
                     stats["other_year_lines"] += 1
                 count = parse_count(fields[1].strip())
                 if count == INVALID:
                     stats["invalid_counts"] += 1
+                    _example(stats, "invalid_count_examples", line)
                 total = parse_count(fields[3].strip()) if has_total else None
+                slots[slot] += 1
                 key = fips + day
                 entry = days.get(key)
                 if entry is None:
@@ -179,9 +260,9 @@ def scan_year(path, year, keys, out_dir):
         window.close()
         raw.close()
 
-    raw, out = gzip_writer(day_tmp)
+    raw, out = gzip_writer(day_path)
     try:
-        out.write(b"fips_code,date,records,zero_records,blank_records,max_customers_out,max_total_customers\n")
+        out.write(DAY_HEADER)
         for key in sorted(days):
             records, zeros, blanks, peak, total = days[key]
             out.write(b"%s,%s,%d,%d,%d,%s,%s\n" % (
@@ -192,10 +273,19 @@ def scan_year(path, year, keys, out_dir):
     finally:
         out.close()
         raw.close()
-    os.replace(window_tmp, window_path)
-    os.replace(day_tmp, day_path)
+    raw, out = gzip_writer(coverage_path)
+    try:
+        out.write(COVERAGE_HEADER)
+        for slot in sorted(slots):
+            out.write(b"%s,%d\n" % (slot, slots[slot]))
+    finally:
+        out.close()
+        raw.close()
     stats["county_days"] = len(days)
     stats["counties"] = len({key[:5] for key in days})
+    stats["quarter_hours_with_records"] = len(slots)
+    stats["first_quarter_hour"] = min(slots).decode() if slots else None
+    stats["last_quarter_hour"] = max(slots).decode() if slots else None
     return year, stats
 
 
@@ -212,6 +302,7 @@ def filter_adecks(atcf_dir, out_dir):
                          f"found {sorted(seasons)} in {atcf_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     stats = {"decks": len(decks), "source_bytes": 0, "lines": 0, "kept_lines": 0}
+    written = []
     for path in decks:
         target = out_dir / path.name
         tmp = target.with_suffix(".tmp")
@@ -229,7 +320,11 @@ def filter_adecks(atcf_dir, out_dir):
             out.close()
             raw.close()
         os.replace(tmp, target)
-    return stats
+        written.append(target)
+    for path in out_dir.iterdir():
+        if path.is_file() and path not in written and (path.suffix == ".tmp" or path.name.endswith(".dat.gz")):
+            path.unlink()
+    return stats, written
 
 
 def copy_aux(outage_dir, out_dir):
@@ -247,16 +342,59 @@ def copy_aux(outage_dir, out_dir):
     return copied, skipped
 
 
+def scan_all(annual, headers, keys, staging, jobs):
+    """Scan every annual file in parallel, cancelling the rest if one fails."""
+    year_stats = {}
+    pool = ProcessPoolExecutor(max_workers=jobs)
+    try:
+        futures = [pool.submit(scan_year, path, year, headers[year], keys, staging)
+                   for year, path in sorted(annual.items())]
+        for future in futures:
+            year, stats = future.result()
+            year_stats[year] = stats
+            span = f"{stats['first_quarter_hour']} to {stats['last_quarter_hour']}"
+            print(f"  {year}: {stats['lines']:,} lines ({span}), {stats['window_rows']:,} roster-window rows, "
+                  f"{stats['county_days']:,} county-days; malformed {stats['malformed_lines']:,}, "
+                  f"invalid counts {stats['invalid_counts']:,}, misaligned {stats['misaligned_timestamps']:,}, "
+                  f"other-year {stats['other_year_lines']:,}, padded FIPS {stats['padded_fips_lines']:,}",
+                  flush=True)
+    except BaseException:
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
+    return year_stats
+
+
+def install(staging, eaglei_dir):
+    """Replace previously generated EAGLE-I outputs with this run's files."""
+    eaglei_dir.mkdir(parents=True, exist_ok=True)
+    for path in eaglei_dir.iterdir():
+        if path.is_file() and GENERATED_FILE.match(path.name):
+            path.unlink()
+    if (eaglei_dir / "aux").exists():
+        shutil.rmtree(eaglei_dir / "aux")
+    installed = []
+    for path in sorted(staging.iterdir()):
+        target = eaglei_dir / path.name
+        os.replace(path, target)
+        installed.extend(sorted(target.rglob("*")) if target.is_dir() else [target])
+    return [path for path in installed if path.is_file()]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     root = Path(__file__).resolve().parent.parent
+    results = root / "storm_join" / "results"
+    default_roster = results / "roster.csv" if (results / "roster.csv").is_file() else results / "county_storm.csv"
     parser.add_argument("--outage-dir", type=Path, default=root / "outage_data")
     parser.add_argument("--atcf-dir", type=Path, default=root / "nhc_data" / "atcf")
-    parser.add_argument("--roster", type=Path, default=root / "storm_join" / "results" / "county_storm.csv")
+    parser.add_argument("--roster", type=Path, default=default_roster)
     parser.add_argument("--out", type=Path, default=root / "storm_join" / "inputs")
     parser.add_argument("--lookback-days", type=int, default=LOOKBACK_DAYS)
     parser.add_argument("--horizon-days", type=int, default=HORIZON_DAYS)
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--max-malformed", type=int, default=0,
+                        help="number of unparseable lines to accept across all files (default 0)")
     args = parser.parse_args(argv)
 
     annual = {}
@@ -270,41 +408,51 @@ def main(argv=None):
     missing = sorted(set(SEASONS) - annual.keys())
     if missing:
         raise ValueError(f"Missing EAGLE-I annual files for {missing} in {args.outage_dir}")
+    headers = {year: read_header(path) for year, path in annual.items()}
 
-    keys_by_year, roster_rows = roster_days(args.roster, args.lookback_days, args.horizon_days)
+    keys, roster_rows = roster_days(args.roster, args.lookback_days, args.horizon_days)
     eaglei_dir = args.out / "eaglei"
-    eaglei_dir.mkdir(parents=True, exist_ok=True)
+    staging = args.out / "eaglei.partial"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    try:
+        print(f"Filtering A-decks in {args.atcf_dir}", flush=True)
+        adeck_stats, decks = filter_adecks(args.atcf_dir, args.out / "atcf")
+        print(f"  kept {adeck_stats['kept_lines']:,} of {adeck_stats['lines']:,} lines "
+              f"from {adeck_stats['decks']} decks", flush=True)
 
-    print(f"Filtering A-decks in {args.atcf_dir}", flush=True)
-    adeck_stats = filter_adecks(args.atcf_dir, args.out / "atcf")
-    print(f"  kept {adeck_stats['kept_lines']:,} of {adeck_stats['lines']:,} lines from {adeck_stats['decks']} decks",
-          flush=True)
+        print(f"Scanning {len(annual)} EAGLE-I annual files with {args.jobs} processes "
+              f"for {roster_rows:,} roster rows from {args.roster.name}", flush=True)
+        year_stats = scan_all(annual, headers, keys, staging, args.jobs)
+        malformed = sum(stats["malformed_lines"] for stats in year_stats.values())
+        if malformed > args.max_malformed:
+            print(f"ERROR: {malformed:,} lines could not be parsed, more than --max-malformed {args.max_malformed}. "
+                  "Their records would read as zero customers out, so nothing was written.", file=sys.stderr)
+            for year, stats in sorted(year_stats.items()):
+                for example in stats["malformed_examples"]:
+                    print(f"  {year}: {example}", file=sys.stderr)
+            print("If these lines are junk rather than outage records, rerun with --max-malformed "
+                  f"{malformed}.", file=sys.stderr)
+            return 2
+        aux, skipped = copy_aux(args.outage_dir, staging / "aux")
+        outputs = install(staging, eaglei_dir) + decks
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
 
-    print(f"Scanning {len(annual)} EAGLE-I annual files with {args.jobs} processes", flush=True)
-    year_stats = {}
-    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        futures = [pool.submit(scan_year, path, year, keys_by_year.get(year, set()), eaglei_dir)
-                   for year, path in sorted(annual.items())]
-        for future in futures:
-            year, stats = future.result()
-            year_stats[year] = stats
-            print(f"  {year}: {stats['lines']:,} lines, {stats['window_rows']:,} roster-window rows, "
-                  f"{stats['county_days']:,} county-days, {stats['malformed_lines']:,} malformed", flush=True)
-
-    aux, skipped = copy_aux(args.outage_dir, eaglei_dir / "aux")
-    outputs = sorted(path for path in [*eaglei_dir.rglob("*"), *(args.out / "atcf").glob("*")]
-                     if path.is_file() and path.name != "MANIFEST.json")
     manifest = {
         "extract_version": VERSION,
         "parameters": {"lookback_days": args.lookback_days, "horizon_days": args.horizon_days,
-                       "techniques": [t.decode() for t in TECHNIQUES], "seasons": [SEASONS.start, SEASONS.stop - 1]},
+                       "techniques": [t.decode() for t in TECHNIQUES], "seasons": [SEASONS.start, SEASONS.stop - 1],
+                       "max_malformed": args.max_malformed},
         "roster": {"file": args.roster.name, "rows": roster_rows, "sha256": sha256(args.roster)},
         "eaglei_years": {str(year): stats for year, stats in sorted(year_stats.items())},
         "atcf": adeck_stats,
         "aux_files": aux,
         "aux_files_skipped_over_50MB": skipped,
-        "outputs": {str(path.relative_to(args.out)): {"bytes": path.stat().st_size, "sha256": sha256(path)}
-                    for path in outputs},
+        "outputs": {path.relative_to(args.out).as_posix(): {"bytes": path.stat().st_size, "sha256": sha256(path)}
+                    for path in sorted(outputs)},
     }
     (eaglei_dir / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -315,6 +463,8 @@ def main(argv=None):
         print("Copied auxiliary files: " + ", ".join(item["file"] for item in aux))
     if skipped:
         print("Skipped auxiliary files over 50 MB: " + ", ".join(item["file"] for item in skipped))
+    if malformed:
+        print(f"Accepted {malformed:,} unparseable lines (--max-malformed {args.max_malformed}).")
     if large:
         print("WARNING: these files exceed 95 MB and GitHub will reject them: "
               + ", ".join(str(path) for path in large), file=sys.stderr)
