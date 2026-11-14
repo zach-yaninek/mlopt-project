@@ -153,19 +153,27 @@ def train_model(method, fitting, scaler, parameters, checkpoints, validation=Non
     else:
         raise ValueError(f"Unknown training loss {method}")
 
+    def objective_terms():
+        training_loss = loss_for(predict_cost(model, features))
+        return training_loss, training_loss + parameters["l2"] * model.weight.square().mean() / 2
+
+    def record(steps, training_loss, objective):
+        history.append({"model": method, **parameters, "steps": steps,
+                        "training_loss": float(training_loss.detach()),
+                        "regularized_objective": float(objective.detach())})
+
     history, candidates = [], []
     for epoch in range(1, max(checkpoints) + 1):
         optimizer.zero_grad()
-        training_loss = loss_for(predict_cost(model, features))
-        objective = training_loss + parameters["l2"] * model.weight.square().mean() / 2
+        training_loss, objective = objective_terms()
         if not torch.isfinite(objective):
             raise ValueError(f"Non-finite {method} training objective")
+        record(epoch - 1, training_loss, objective)  # the model these losses describe has taken epoch - 1 steps
         objective.backward()
         optimizer.step()
-        history.append({
-            "model": method, **parameters, "epoch": epoch,
-            "training_loss": float(training_loss.detach()), "regularized_objective": float(objective.detach()),
-        })
+        if epoch == max(checkpoints):
+            with torch.no_grad():
+                record(epoch, *objective_terms())
         if validation is not None and epoch in checkpoints:
             query, eligible = validation
             plan = dispatch(model, scaler, query)

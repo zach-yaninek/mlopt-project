@@ -157,25 +157,30 @@ def train_linear(block, eligible, parameters, checkpoints, query=None):
     model = initialize_linear(eligible)
     optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
     groups = loss_groups(block)
-    history, checkpoint_results = [], []
-    for epoch in range(1, max(checkpoints) + 1):
-        optimizer.zero_grad()
+    def objective_terms():
         prediction = model(features)
         surrogate = sum(
             loss(prediction[indices].reshape(len(indices), -1), cost, solution, objective)
             for indices, cost, solution, objective, loss in groups
         ) / (len(block.rosters) * FLEET_BUDGET)
-        penalty = parameters["l2"] * model.weight.square().sum() / 2
-        objective = surrogate + penalty
+        return surrogate, surrogate + parameters["l2"] * model.weight.square().sum() / 2
+
+    def record(steps, surrogate, objective):
+        history.append({**parameters, "steps": steps, "spo_plus_loss": float(surrogate.detach()),
+                        "regularized_objective": float(objective.detach())})
+
+    history, checkpoint_results = [], []
+    for epoch in range(1, max(checkpoints) + 1):
+        optimizer.zero_grad()
+        surrogate, objective = objective_terms()
         if not torch.isfinite(objective):
             raise ValueError("Non-finite SPO+ training objective")
+        record(epoch - 1, surrogate, objective)  # the model these losses describe has taken epoch - 1 steps
         objective.backward()
         optimizer.step()
-        history.append({
-            **parameters, "epoch": epoch,
-            "spo_plus_loss": float(surrogate.detach()),
-            "regularized_objective": float(objective.detach()),
-        })
+        if epoch == max(checkpoints):
+            with torch.no_grad():
+                record(epoch, *objective_terms())
         if query is not None and epoch in checkpoints:
             plan = linear_dispatch(model, scaler, query)
             loss, _ = mean_scores(query.score(plan))

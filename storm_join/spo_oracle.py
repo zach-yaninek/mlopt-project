@@ -17,6 +17,9 @@ import numpy as np
 from pyepo.model.opt import optModel
 
 
+COST_QUANTUM_INVERSE = 2.0**30
+
+
 def _grid_units(budget, step):
     """Validate that the nonnegative fleet is an integer number of crew blocks."""
     if not np.isfinite(budget) or budget < 0 or not np.isfinite(step) or step <= 0:
@@ -65,9 +68,13 @@ class CrewGridOracle(optModel):
 
     The dynamic program handles each possible total block count, minimizing
     over the current county's prefix length. It takes O(county_count * K**2)
-    work. Among exact objective ties it chooses the smallest total dispatch,
-    then minimizes the sum of squared county block quantities. Remaining ties
-    favor earlier counties in the caller's stable roster order.
+    work. Costs are rounded to multiples of 2**-30 when set, which changes
+    any objective by less than 1e-8 and makes every partial sum exact for
+    realistic magnitudes, so mathematically tied plans tie exactly. Among tied
+    plans it chooses the smallest total dispatch, then minimizes the sum of
+    squared county block quantities (or the squared distance to a reference
+    plan). Remaining ties go to the reverse-lexicographic minimum: later
+    counties in roster order receive the fewest blocks first.
     """
 
     def __init__(self, county_count, budget=25, step=0.25):
@@ -94,7 +101,7 @@ class CrewGridOracle(optModel):
         values = np.asarray(cost, dtype=float)
         if values.shape != (self.num_cost,) or not np.all(np.isfinite(values)):
             raise ValueError(f"Expected a finite cost vector of shape ({self.num_cost},)")
-        self._cost = values.copy()
+        self._cost = np.round(values * COST_QUANTUM_INVERSE) / COST_QUANTUM_INVERSE
 
     def solve(self, reference=None):
         """Return the optimal prefix vector, optionally breaking ties toward a crew plan."""
@@ -139,7 +146,7 @@ class CrewGridOracle(optModel):
             raise RuntimeError("Crew dynamic program backtracking did not exhaust its allocation")
         solution = solution.ravel()
         objective = float(self._cost @ solution)
-        if not np.isclose(objective, optimum, rtol=1e-10, atol=1e-10):
+        if not np.isclose(objective, optimum, rtol=0, atol=1e-10 * (1 + np.abs(self._cost).sum())):
             raise RuntimeError("Crew dynamic program objective disagrees with the returned solution")
         return solution, objective
 

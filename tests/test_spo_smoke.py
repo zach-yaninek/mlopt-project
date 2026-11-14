@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("pyepo")
 
 from storm_join import spo_continuous, spo_plus  # noqa: E402
-from storm_join.spo_oracle import marginal_costs  # noqa: E402
+from storm_join.spo_oracle import CrewGridOracle, marginal_costs  # noqa: E402
 
 
 def test_expected_marginal_costs_match_expected_loss_increments():
@@ -46,3 +46,23 @@ def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
     report, grid, history, storms = spo_continuous.compare(county_storm_csv)
     assert set(report["models"]) == {"mse", "spo_plus"}
     assert report["benchmarks"]["test"]["unconditional_loss"] >= report["benchmarks"]["test"]["oracle_loss"] - 1e-9
+
+
+def test_grid_oracle_ties_survive_rounding_noise():
+    """Mathematically tied plans follow the documented rule even when float sums differ by an ulp."""
+    oracle = CrewGridOracle(2, budget=0.75, step=0.25)
+    oracle.setObj(np.array([-1.0, -1.0 + 3e-16, 0.25, -1.0, -1.0, 0.25]))
+    solution, objective = oracle.solve()
+    assert solution.reshape(2, 3).sum(axis=1).tolist() == [2, 1]  # later counties get the fewest blocks
+    assert objective == pytest.approx(-3.0)
+
+
+def test_training_history_labels_losses_by_completed_steps(county_storm_csv, tmp_path, monkeypatch):
+    monkeypatch.setattr(spo_plus, "EPOCHS", (3,))
+    monkeypatch.setattr(spo_plus, "LEARNING_RATES", (0.01,))
+    monkeypatch.setattr(spo_plus, "L2_PENALTIES", (0.0,))
+    spo_plus.run(county_storm_csv, tmp_path)
+    import csv
+    with (tmp_path / "spo_plus_training.csv").open() as stream:
+        refit = [row for row in csv.DictReader(stream) if row["phase"] == "refit"]
+    assert [int(row["steps"]) for row in refit] == [0, 1, 2, 3]
