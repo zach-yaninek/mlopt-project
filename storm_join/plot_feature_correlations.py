@@ -10,16 +10,17 @@ from .regression import FEATURE_NAMES, SPLIT_YEARS, load_splits, modeling_arrays
 
 
 LABELS = {
-    "log_population_2010": "Log 2010 population",
+    "log_customers_served": "Log customers served",
     "log_land_area_km2": "Log land area",
     "max_34kt_overlap_share": "Max 34 kt overlap",
     "max_50kt_overlap_share": "Max 50 kt overlap",
-    "max_64kt_overlap_share": "Max 64 kt overlap",
     "first_34kt_overlap_hours": "Hours to 34 kt overlap",
-    "initial_34kt_overlap_share": "34 kt overlap at issue",
     "max_overlapping_forecast_wind_kt": "Max forecast wind",
     "available_34kt_forecast_steps": "Available 34 kt steps",
-    "population_2010_x_max_34kt_overlap_share": "Population × 34 kt overlap",
+    "log_fcst_closest_approach_km": "Log closest approach (km)",
+    "fcst_closest_approach_hours": "Hours to closest approach",
+    "fcst_vmax_at_closest_approach_kt": "Wind at closest approach",
+    "fcst_forward_speed_kmh": "Forward speed",
 }
 
 

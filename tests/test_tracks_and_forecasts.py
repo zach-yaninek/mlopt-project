@@ -1,0 +1,145 @@
+"""Forecast-track features, best-track exposure windows, and A-deck track parsing."""
+
+import gzip
+from datetime import UTC, datetime, timedelta
+
+import numpy as np
+import pytest
+from pyproj import Transformer
+from shapely import STRtree
+from shapely.geometry import box
+
+from storm_join import forecasts, tracks
+from storm_join.build import BEST_TRACKS, County, read_counties
+from storm_join.forecasts import Forecast, TrackPoint
+
+
+TO_ALBERS = Transformer.from_crs(4326, 5070, always_xy=True)
+TO_LONLAT = Transformer.from_crs(5070, 4326, always_xy=True)
+
+
+def square_county(fips, center_lonlat, half_meters):
+    x, y = TO_ALBERS.transform(*center_lonlat)
+    geometry = box(x - half_meters, y - half_meters, x + half_meters, y + half_meters)
+    return County(fips, fips, 1.0, geometry, geometry.area)
+
+
+def test_forecast_track_features_on_synthetic_track():
+    cycle = datetime(2022, 9, 26, 0, tzinfo=UTC)
+    # Move due east in Albers coordinates: 0 km at TAU 3, 120 km at TAU 15 (10 km/h).
+    x0, y0 = TO_ALBERS.transform(-85.0, 27.0)
+    positions = [(3, x0, 60), (15, x0 + 120_000, 90)]
+    track = tuple(
+        TrackPoint(cycle + timedelta(hours=tau), tau, *TO_LONLAT.transform(x, y0), wind)
+        for tau, x, wind in positions
+    )
+    forecast = Forecast("AL092022", cycle, cycle + timedelta(hours=3), "OFCL", (), (), track)
+    lon, lat = TO_LONLAT.transform(x0 + 60_000, y0 + 25_000)
+    county = square_county("12001", (lon, lat), 5_000)
+    inside = square_county("12003", TO_LONLAT.transform(x0 + 30_000, y0), 5_000)
+    features = tracks.forecast_track_features(forecast, [county, inside])
+
+    near = features["12001"]
+    assert near["fcst_closest_approach_km"] == pytest.approx(20.0, abs=0.5)  # 25 km north minus 5 km half-width
+    assert near["fcst_closest_approach_hours"] == 6.0  # x0 + 60 km at 10 km/h after issue
+    assert near["fcst_vmax_at_closest_approach_kt"] == pytest.approx(75.0)
+    assert near["fcst_forward_speed_kmh"] == pytest.approx(10.0, rel=0.02)
+
+    crossed = features["12003"]
+    assert crossed["fcst_closest_approach_km"] == 0.0
+    assert crossed["fcst_closest_approach_hours"] == 3.0  # first hour inside the county (25 km east edge)
+
+
+def test_track_requires_issue_position():
+    cycle = datetime(2022, 9, 26, tzinfo=UTC)
+    forecast = Forecast("AL092022", cycle, cycle + timedelta(hours=3), "OFCL", (), (),
+                        (TrackPoint(cycle + timedelta(hours=12), 12, -85.0, 27.0, 50),))
+    with pytest.raises(ValueError, match="TAU=3"):
+        tracks.forecast_track_features(forecast, [])
+
+
+def test_window_rules():
+    issue = datetime(2020, 9, 12, 3, tzinfo=UTC)
+    assert tracks.outcome_window_end(issue, None) == (issue + timedelta(hours=96), "minimum_96h")
+    assert tracks.outcome_window_end(issue, issue + timedelta(hours=10))[1] == "minimum_96h"
+    assert tracks.outcome_window_end(issue, issue + timedelta(hours=100)) == (
+        issue + timedelta(hours=172), "exposure_plus_72h")
+    assert tracks.outcome_window_end(issue, issue + timedelta(hours=200)) == (
+        issue + timedelta(hours=240), "capped_240h")
+
+
+def test_best_track_parsing_for_sally():
+    sally = tracks.read_best_tracks(BEST_TRACKS, {"AL192020"})["AL192020"]
+    landfall = next(fix for fix in sally if fix.time == datetime(2020, 9, 16, 9, 45, tzinfo=UTC))
+    assert (landfall.latitude, landfall.longitude) == (30.3, -87.7)
+    assert landfall.radii_34_nm == (90, 110, 80, 70)
+    assert all(a.time < b.time for a, b in zip(sally, sally[1:]))
+
+
+@pytest.fixture(scope="module")
+def conus():
+    counties = read_counties()
+    return counties, STRtree([county.geometry for county in counties]), {c.fips: i for i, c in enumerate(counties)}
+
+
+def test_sally_window_reaches_alabama_landfall(conus):
+    counties, tree, index = conus
+    sally = tracks.read_best_tracks(BEST_TRACKS, {"AL192020"})["AL192020"]
+    issue = datetime(2020, 9, 12, 3, tzinfo=UTC)
+    roster = [index["01003"], index["12033"], index["48201"]]
+    last = tracks.last_exposures(sally, issue, roster, counties, tree)
+    assert index["48201"] not in last  # Harris County, TX is never near Sally
+    end, rule = tracks.outcome_window_end(issue, last[index["01003"]])
+    assert rule == "exposure_plus_72h"
+    assert end > datetime(2020, 9, 19, tzinfo=UTC)  # the old 96-hour window ended 2020-09-16T03Z
+
+
+def write_adeck(path, lines):
+    with gzip.open(path, "wb") as stream:
+        stream.write(("\n".join(lines) + "\n").encode())
+
+
+def adeck_line(cycle, tech, tau, lat, lon, vmax, rad, radii):
+    return (f"AL, 19, {cycle}, 03, {tech}, {tau:3d}, {lat}, {lon}, {vmax:3d}, 1000, TS, {rad:3d}, NEQ, "
+            + ", ".join(f"{radius:4d}" for radius in radii))
+
+
+def test_read_forecasts_keeps_track_beyond_radii_horizon(tmp_path):
+    path = tmp_path / "aal192020.dat.gz"
+    write_adeck(path, [
+        adeck_line("2020091200", "OFCL", 3, "256N", "802W", 30, 34, (0, 0, 0, 0)),
+        adeck_line("2020091200", "OFCL", 12, "260N", "815W", 40, 34, (40, 40, 0, 30)),
+        adeck_line("2020091200", "OFCL", 72, "305N", "880W", 75, 34, (100, 100, 60, 60)),
+        adeck_line("2020091200", "OFCL", 72, "305N", "880W", 75, 50, (40, 40, 20, 20)),
+        adeck_line("2020091200", "OFCL", 96, "325N", "870W", 40, 34, (60, 60, 0, 0)),
+        adeck_line("2020091200", "OFCL", 120, "345N", "840W", 25, 34, (0, 0, 0, 0)),
+        adeck_line("2020091200", "AVNO", 12, "261N", "816W", 45, 34, (50, 50, 0, 0)),
+    ])
+    forecast, = forecasts.read_forecasts(path)
+    assert [point.tau_hours for point in forecast.track] == [3, 12, 72, 96, 120]
+    assert forecast.track[-1].latitude == pytest.approx(34.5) and forecast.track[-1].longitude == pytest.approx(-84.0)
+    assert [point.max_wind_kt for point in forecast.track] == [30, 40, 75, 40, 25]
+    # 2020 publishes 34-kt radii through 72 hours, so the 96-hour radii are not a snapshot.
+    assert {(s.tau_hours, s.threshold_kt) for s in forecast.snapshots} == {(12, 34), (72, 34), (72, 50)}
+
+
+def test_inconsistent_track_position_is_rejected(tmp_path):
+    path = tmp_path / "aal192020.dat.gz"
+    write_adeck(path, [
+        adeck_line("2020091200", "OFCL", 3, "256N", "802W", 30, 34, (0, 0, 0, 0)),
+        adeck_line("2020091200", "OFCL", 12, "260N", "815W", 40, 34, (40, 40, 0, 30)),
+        adeck_line("2020091200", "OFCL", 12, "261N", "815W", 40, 50, (10, 10, 0, 0)),
+    ])
+    with pytest.raises(ValueError, match="Inconsistent"):
+        forecasts.read_forecasts(path)
+
+
+def test_hourly_grid_uses_fractional_last_hour_safely():
+    cycle = datetime(2022, 9, 26, tzinfo=UTC)
+    track = (TrackPoint(cycle + timedelta(hours=3), 3, -85.0, 27.0, 50),)
+    forecast = Forecast("AL092022", cycle, cycle + timedelta(hours=3), "OFCL", (), (), track)
+    county = square_county("12001", (-85.0, 27.5), 1_000)
+    features = tracks.forecast_track_features(forecast, [county])["12001"]
+    assert features["fcst_closest_approach_hours"] == 0.0
+    assert features["fcst_forward_speed_kmh"] == 0.0
+    assert np.isfinite(features["fcst_closest_approach_km"])

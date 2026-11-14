@@ -20,7 +20,7 @@ from .allocation_backtest import (
     forecast_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
 )
 from .neighbor_prediction import write_csv
-from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, features_for, load_splits, modeling_arrays, storm_weights
+from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, storm_weights
 from .spo_continuous_oracle import ContinuousCrewOracle
 from .spo_plus import fit_scaler, loss_groups
 
@@ -35,13 +35,13 @@ SEED = 0
 
 def fitting_knots(eligible):
     """Place a knot at each fitting demand within the feasible crew range."""
-    demand = np.array([int(row["peak_customers_out"]) for row in eligible]) / CUSTOMERS_PER_CREW
+    demand = np.array([int(row[TARGET]) for row in eligible]) / CUSTOMERS_PER_CREW
     return np.unique(np.r_[0.0, np.minimum(demand, FLEET_BUDGET), FLEET_BUDGET])
 
 
 def target_costs(rosters, eligible, knots):
     """Encode normalized loss changes, with zero score contributions for missing outcomes."""
-    observed = {(row["storm_id"], row["fips_code"]): int(row["peak_customers_out"]) for row in eligible}
+    observed = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible}
     targets = []
     for storm, rows in rosters.items():
         peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in rows])
@@ -192,7 +192,7 @@ def compare(input_path):
     torch.set_num_threads(1)
     eligible, audit, _ = load_splits(input_path)
     rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
-    (_, train_targets, train_weights), _ = forecast_design(eligible["train"], rosters["validation"])
+    (_, train_fractions, train_prior), (_, validation_customers) = forecast_design(eligible["train"], rosters["validation"])
     train_knots = fitting_knots(eligible["train"])
     grid_rows, history, selected, validation_plans = [], [], {}, {}
     with ExitStack() as stack:
@@ -217,10 +217,10 @@ def compare(input_path):
             validation_plans[method] = plan
             grid_rows.extend({**row, "selected": row is chosen} for row, _ in candidates)
         validation = evaluate(query, eligible["validation"], validation_plans,
-                              unconditional_dispatch(train_targets, train_weights, query.rosters))
+                              unconditional_dispatch(train_fractions, train_prior, query.rosters, validation_customers))
 
     refit_labels = eligible["train"] + eligible["validation"]
-    (_, refit_targets, refit_weights), _ = forecast_design(refit_labels, rosters["test"])
+    (_, refit_fractions, refit_prior), (_, test_customers) = forecast_design(refit_labels, rosters["test"])
     refit_knots = fitting_knots(refit_labels)
     refit_rosters = {**rosters["train"], **rosters["validation"]}
     estimates, test_plans = {}, {}
@@ -239,7 +239,7 @@ def compare(input_path):
             estimates[method] = {"coefficients": model.weight.detach().numpy().tolist(),
                                  "intercepts": model.bias.detach().numpy().tolist()}
         test = evaluate(query, eligible["test"], test_plans,
-                        unconditional_dispatch(refit_targets, refit_weights, query.rosters))
+                        unconditional_dispatch(refit_fractions, refit_prior, query.rosters, test_customers))
 
     evaluations = {"validation": validation, "test": test}
     report = {

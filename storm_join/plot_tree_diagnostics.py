@@ -14,7 +14,7 @@ from matplotlib.ticker import PercentFormatter
 from .neighbors import fit_neighbors
 from .plot_feature_correlations import LABELS
 from .plot_results import GRID, INK, MUTED, NEIGHBORS, PLOTS, RESULTS, heading, np, plt, style_axis, test_predictions
-from .regression import FEATURE_NAMES, SPLIT_YEARS, load_splits, modeling_arrays
+from .regression import FEATURE_NAMES, SPLIT_YEARS, exposure_array, fraction_out, load_splits, modeling_arrays
 
 
 BRANCH_FILL = "#ffffff"
@@ -114,16 +114,17 @@ def main():
     metrics = json.loads((RESULTS / "neighbor_metrics.json").read_text())
     splits, _, _ = load_splits(RESULTS / "county_storm.csv")
     fit_rows = splits["train"] + splits["validation"]
-    features, target, _ = modeling_arrays(fit_rows)
+    features, customers, _ = modeling_arrays(fit_rows)
+    target = fraction_out(customers, exposure_array(fit_rows))
     test_features, _, _ = modeling_arrays(splits["test"])
     saved = test_predictions("neighbor_predictions.csv")
     models = {}
     for name in ("tree", "rf"):
         fit = fit_neighbors(name, features, target, random_state=metrics["random_state"],
                             **metrics["selected_parameters"][name])
-        expected = [float(saved[row["storm_id"], row["fips_code"]][f"{name}_predicted_peak_customers_out"])
+        expected = [float(saved[row["storm_id"], row["fips_code"]][f"{name}_predicted_fraction_out"])
                     for row in splits["test"]]
-        np.testing.assert_allclose(fit.weights(test_features) @ target, expected, rtol=1e-12, atol=1e-8)
+        np.testing.assert_allclose(fit.weights(test_features) @ target, expected, rtol=1e-12, atol=1e-10)
         models[name] = fit.estimator
 
     start, end = SPLIT_YEARS["train"].start, SPLIT_YEARS["validation"].stop - 1
