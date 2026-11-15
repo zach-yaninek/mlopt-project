@@ -106,8 +106,12 @@ def _loss(crews, demand, shortage, idle):
 
 
 def _solve(cost, matrix, upper, lower, integrality):
-    """Minimize ``cost @ x`` subject to ``matrix @ x <= upper`` and ``x >= lower`` with HiGHS."""
-    options = {**HIGHS_OPTIONS, "mip_rel_gap": 0.0} if integrality.any() else HIGHS_OPTIONS
+    """Minimize ``cost @ x`` subject to ``matrix @ x <= upper`` and ``x >= lower`` with HiGHS.
+
+    Mixed-integer programs run to zero relative gap, which leaves HiGHS's
+    default absolute gap of 1e-6 as the stopping rule.
+    """
+    options = {**HIGHS_OPTIONS, "mip_rel_gap": 0.0} if integrality.any() else {**HIGHS_OPTIONS}
     bounds = np.column_stack([lower, np.full(len(lower), np.inf)])
     start = time.perf_counter()
     result = linprog(cost, A_ub=matrix, b_ub=upper, bounds=bounds, method="highs", options=options,
@@ -157,8 +161,8 @@ def cvar(losses, probabilities, alpha):
     """Return the exact upper-tail CVaR of a discrete loss distribution.
 
     CVaR_alpha(L) = min_t t + E[(L - t)^+] / (1 - alpha) (Rockafellar and
-    Uryasev). The minimum is attained at VaR_alpha, the alpha-quantile of L,
-    which is the loss at which the probability mass accumulated from the
+    Uryasev). The minimum is attained at any alpha-quantile of L (VaR_alpha),
+    such as the loss at which the probability mass accumulated from the
     largest loss down first reaches 1 - alpha. Evaluating the objective there
     averages the worst 1 - alpha of the mass and counts an atom that straddles
     VaR only for the share of its mass inside that tail. Losses may be unsorted
@@ -188,18 +192,28 @@ def mean_cvar_allocation(demand, probabilities, budget, alpha, risk_weight=1.0, 
     in crews z, shortages u, idle crews v, a threshold t, and tail excesses s:
 
         minimize    (1 - w) sum_j p_j L_j + w (t + sum_j p_j s_j / (1 - alpha))
-        subject to  u_jc >= d_jc - z_c,  v_jc >= z_c - d_jc,  u, v >= 0,
+        subject to  L_j = sum_c (shortage u_jc + idle v_jc),
+                    u_jc >= d_jc - z_c,  v_jc >= z_c - d_jc,  u, v >= 0,
                     s_j >= L_j - t,  s_j >= 0,  t free,
-                    sum_c z_c <= budget,  z >= 0,
+                    sum_c z_c <= budget,  z >= 0.
 
-    where L_j = sum_c (shortage u_jc + idle v_jc) is substituted. With w = 1
-    the expected loss keeps the weight ``CVAR_TIE_WEIGHT`` so that, among plans
-    with the least CVaR, the program prefers the lowest expected loss. The plan's
-    CVaR then exceeds the minimum by at most ``CVAR_TIE_WEIGHT`` times the
-    expected loss it saves, and the reported objective is the CVaR alone.
-    ``integer=True`` makes the crews whole, at most ``floor(budget)`` of them,
-    and leaves the other variables continuous. Crews are clipped at zero and
-    kept within the fleet, and the objective is recomputed from them.
+    Some optimal solution has u_jc - v_jc = d_jc - z_c, because lowering u and
+    v to the positive parts of d - z and z - d lowers every L_j. Substituting
+    v_jc = u_jc - d_jc + z_c turns v's two constraints into u_jc >= 0 and
+    u_jc >= d_jc - z_c and gives L_j = sum_c ((shortage + idle) u_jc + idle
+    (z_c - d_jc)). The program then has half the variables and half the
+    constraints, the same optimal value, and the same optimal plans.
+
+    With w = 1 the expected loss keeps the weight ``CVAR_TIE_WEIGHT`` so that,
+    among plans with the least CVaR, the program prefers the lowest expected
+    loss. The plan's CVaR then exceeds the minimum by at most
+    ``CVAR_TIE_WEIGHT`` times the expected loss it saves, and the reported
+    objective is the CVaR alone. ``integer=True`` makes the crews whole, at
+    most ``floor(budget)`` of them, and leaves the other variables continuous.
+    HiGHS proves whole-crew plans optimal only to an absolute gap of 1e-6, so
+    there the tie weight separates only plans whose expected losses differ by
+    more than about 1. Crews are clipped at zero and kept within the fleet,
+    and the objective is recomputed from them.
     """
     demand = _scenarios(demand)
     scenarios, counties = demand.shape
@@ -213,23 +227,19 @@ def mean_cvar_allocation(demand, probabilities, budget, alpha, risk_weight=1.0, 
     cells = scenarios * counties
     column = sparse.csr_array(np.ones((scenarios, 1)))
     row = sparse.csr_array(np.ones((1, counties)))
-    copies = sparse.kron(column, sparse.eye_array(counties))
-    totals = sparse.kron(sparse.eye_array(scenarios), row)
-    identity = sparse.eye_array(cells)
     matrix = sparse.block_array([
-        [-copies, -identity, None, None, None],
-        [copies, None, -identity, None, None],
-        [None, shortage * totals, idle * totals, -column, -sparse.eye_array(scenarios)],
-        [row, None, None, None, None],
+        [-sparse.kron(column, sparse.eye_array(counties)), -sparse.eye_array(cells), None, None],
+        [sparse.csr_array(np.full((scenarios, counties), idle)),
+         (shortage + idle) * sparse.kron(sparse.eye_array(scenarios), row), -column, -sparse.eye_array(scenarios)],
+        [row, None, None, None],
     ], format="csr")
-    upper = np.concatenate([-demand.ravel(), demand.ravel(), np.zeros(scenarios), [budget]])
+    upper = np.concatenate([-demand.ravel(), idle * demand.sum(axis=1), [budget]])
     mean_weight = 1 - risk_weight if risk_weight < 1 else CVAR_TIE_WEIGHT
-    cell_weight = mean_weight * np.repeat(probabilities, counties)
     cost = np.concatenate([
-        np.zeros(counties), shortage * cell_weight, idle * cell_weight, [risk_weight],
-        risk_weight * probabilities / (1 - alpha),
+        np.full(counties, mean_weight * idle), mean_weight * (shortage + idle) * np.repeat(probabilities, counties),
+        [risk_weight], risk_weight * probabilities / (1 - alpha),
     ])
-    lower = np.concatenate([np.zeros(counties + 2 * cells), [-np.inf], np.zeros(scenarios)])
+    lower = np.concatenate([np.zeros(counties + cells), [-np.inf], np.zeros(scenarios)])
     solution, seconds, status = _solve(cost, matrix, upper, lower, _integrality(len(cost), counties, integer))
 
     crews = _plan(solution, counties, budget, integer)
@@ -317,11 +327,12 @@ def integer_expected_loss_allocation(distributions, budget, shortage=SHORTAGE_CO
     sent to a county with demand D changes its expected loss by
     ``-shortage + (shortage + idle) E[min(max(k - D, 0), 1)]``. Expected loss
     is convex in crews, so these increments never decrease in k, and taking
-    the most negative increments across counties until the fleet runs out is
-    exact for this separable problem. Increments are rounded to 12 decimals,
-    as in ``expected_loss_dispatch``, so that ties survive floating-point noise.
-    A tie goes to the county with the larger expected demand, then to the
-    earlier county on the roster. Returns integer crew counts.
+    the most negative increments across counties until they stop being
+    negative or the fleet runs out is exact for this separable problem.
+    Increments are rounded to 12 decimals, as in ``expected_loss_dispatch``,
+    so that ties survive floating-point noise. A tie goes to the county with
+    the larger expected demand, then to the earlier county on the roster.
+    Returns integer crew counts.
     """
     distributions = list(distributions)
     units = int(_fleet(budget, True))
