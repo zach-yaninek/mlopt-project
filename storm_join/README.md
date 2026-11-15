@@ -7,6 +7,8 @@ uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m s
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.regression
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.neighbor_prediction
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.allocation_backtest
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.rolling_evaluation
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_rolling
 ```
 
 ## Inputs and extracts
@@ -80,6 +82,19 @@ The allocation backtest solves each storm's expected shortage and idle loss unde
 
 The coefficient of prescriptiveness P is measured against the covariate-free policy of Bertsimas and Kallus: every county receives the same pooled, storm-balanced distribution of excess demand in crews. A size-only policy, which scales the pooled distribution of fractions out by each county's customers served, appears as a policy of its own, so its P shows what county size alone is worth and the forecast models' P above it shows what the forecasts add. Both SPO+ experiments use the same two benchmarks. The grid SPO+ model starts exactly at the covariate-free policy, so it scores P = 0 before training. The continuous models start from the same cost profile, but their oracle can split tied crews differently from the proportional benchmark, so their starting P is close to zero but not exact.
 
+SPO+ is a secondary result. For this 4:1 shortage-to-idle loss it is not Fisher-consistent: with unlimited data it takes a crew block when shortage is more likely than not, the median rule, rather than at the 80% critical fractile, and with a binding fleet its population minimizers tie likely-short counties. Squared error on the cost curves is consistent, so the grid experiment fits a storm-weighted least-squares model of the same 100 marginal costs on the same features (`least_squares`). Grid SPO+ settings are fixed in advance, Adam at 0.003 without an L2 penalty, and training stops when the best surrogate of the last 30 steps improves by under 0.1%. Validation losses at 50, 100, 200, and 400 steps are reported, not selected from. The continuous experiment uses learning rates of 1e-4 and 3e-4, matched to its 1/100 label scale, and selects only among checkpoints whose surrogate fell below its starting value. Both report P separately for storms where the fleet binds and where it is slack.
+
+## Rolling-origin evaluation
+
+`rolling_evaluation.py` answers the proposal's question, comparing expected-loss, tail-risk, and robust allocation, with a protocol fixed before results were seen.
+
+- Each test season from 2018 to 2025 is scored once, with every model fitted on all earlier seasons. Hyperparameters are chosen on the season just before it, using models fitted on the seasons before that, under the primary setting. About 45 test storms result instead of 12.
+- The primary setting sizes each storm's fleet at 25% of its decision-time demand forecast, the Ridge forecast of fractions out times customers served, with shortage cost 4, idle cost 1, and 1,000 customers per crew. One-at-a-time sensitivities use fleets of 10%, 50%, and 100% of the forecast, shortage-to-idle ratios of 2 and 9, and the fixed 25-crew fleet at 500, 1,000, and 2,000 customers per crew. With a fleet scaled to the forecast, customers per crew only rescales every loss, so it is varied with the fixed fleet alone. Each setting reports the unconditional-to-perfect-foresight gap and how scarce the fleet is.
+- Joint scenarios come from whole historical storms (`joint_scenarios.py`). Each fitting storm is one scenario: a query county takes the fraction out of its nearest county in that storm, in forecast features standardized on the fitting rows, times its own customers served. The storms whose matched counties are nearest on average are kept with equal probability; how many (5, 10, 20, or all) is a hyperparameter.
+- Policies: the covariate-free unconditional policy (P = 0); county size only; the practitioner rule, which splits the fleet by customers served times forecast 34-knot overlap; the Ridge point forecast and linear quantile regression at the critical fractile, each scaled down in proportion when it exceeds the fleet (`baselines.py`); expected-loss allocation over kNN, CART, and random-forest neighbor weights and over the joint storm scenarios; minimum-CVaR allocation of the storm's total loss at 80%, 90%, and 95%; and the Bertsimas–Sim budgeted robust allocation around each county's scenario mean and 90th percentile, with its budget of uncertainty chosen on validation (`risk_allocation.py`).
+- The primary setting also traces the mean–CVaR frontier at 90%, minimizing (1 − w)·mean + w·CVaR for w from 0 to 1, and solves whole-crew versions of the expected-loss and CVaR allocations with HiGHS, recording solver times.
+- Losses count scored counties; crews sent to unscored counties are reported as a share. P uses each setting's mean storm losses. Intervals resample whole test storms, paired across policies, and the tail metric is the mean loss of the costliest 20% of test storms.
+
 ## Outputs
 
 - `results/roster.csv` lists each storm's decision and roster counties; the extractor reads it.
@@ -90,11 +105,13 @@ The coefficient of prescriptiveness P is measured against the covariate-free pol
 - `results/neighbor_predictions.csv` contains the neighbor-weighted point forecasts on validation and test.
 - `results/neighbor_weights.csv` contains nonzero weights, each scenario's fraction, and its outcome rescaled to the query county, keyed by split, model, query county–storm, and scenario county–storm.
 - `results/neighbor_metrics.json` contains tuning results, errors by model and storm, and effective scenario counts.
+- `results/rolling_summary.json` records the protocol, each season's selected hyperparameters, and per setting the mean loss, P, and tail loss of every policy with storm-resampled intervals, plus the frontier and whole-crew summaries.
+- `results/rolling_storms.csv` has each test storm's fleet, realized demand, oracle loss, and every policy's loss and unscored crew share, per setting; `rolling_counties.csv` has the primary setting's crews by county; `rolling_frontier.csv` and `rolling_integer.csv` hold the frontier points and whole-crew comparisons by storm.
 
 ## Tests
 
 ```bash
-PYTHONPATH=. uv run --python 3.13 --with-requirements storm_join/requirements.txt --with scipy --with pytest python -m pytest tests -q
+PYTHONPATH=. uv run --python 3.13 --with-requirements storm_join/requirements.txt --with pytest python -m pytest tests -q
 ```
 
 The SPO+ smoke tests also need `--with torch==2.9.1 --with pyepo==1.0.2 --with numba`.
