@@ -19,7 +19,7 @@ The raw EAGLE-I annual CSVs are several GB each. `extract_inputs.py` needs only 
 - `inputs/eaglei/county_day_YYYY.csv.gz` gives nationwide record counts and daily maxima for every county and day with a record.
 - `inputs/eaglei/coverage_YYYY.csv.gz` counts records nationwide in each quarter hour. It shows collection gaps and where the data ends.
 - `inputs/eaglei/aux/` holds small auxiliary files from the EAGLE-I release, such as modeled customer counts.
-- `inputs/atcf/` holds the official-forecast lines of each A-deck.
+- `inputs/atcf/` holds the official-forecast lines of each A-deck. The build reads the raw A-decks in `nhc_data/atcf` when this folder is absent, so only `inputs/eaglei/` has to be committed once those are in the repository.
 - `inputs/eaglei/MANIFEST.json` records sources, parameters, row counts, each file's time range, anomaly counts with examples, and checksums.
 
 ```bash
