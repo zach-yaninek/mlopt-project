@@ -44,17 +44,21 @@ The extract follows the forecast rosters in `results/roster.csv`, which the buil
 - A county's own feed can fail. A silence is a run of absent quarter hours, joined across collection gaps and counted from its start even if that was before the decision. `feed_gap` withholds the label when:
   - unknown slots exceed a quarter of the window (`unknown_share`);
   - no record reports a positive count but some counts are blank or conflicting (`unknown_counts_only`);
-  - unknown slots run where they could hide much of the peak: for 12 hours or more next to a count at least half the window's largest reported count, or above all of them, or for a day or more next to any positive count (`unknown_run_during_outage`);
+  - unknown slots run where they could hide much of the peak: for a day or more, for 12 hours or more next to a count of at least a tenth of the window's largest reported count, or for 6 hours or more next to a count above all of them (`unknown_run_during_outage`). A known stretch of up to 2 hours that is shorter than the unknown time on both sides does not split a run, and a run's length is the unknown time it holds, so one surviving count cannot reset a run while scattered blank slots stay apart;
   - the window has no records and its silence outlasts every quiet spell that ended in the 28 days before it (`no_window_records`);
   - a silence of at least 12 hours inside the window begins right after at least 1,000 customers out, or after at least 100 when the feed later returns and the silence outlasts every earlier quiet spell (`absent_run_after_outage`);
   - the window ends in a silence of at least 12 hours that outlasts every earlier quiet spell (`silent_until_window_end`).
 
-  A run of 6 to 12 hours next to a count at least half the window's largest keeps that largest count as a lower-bound label, flagged `peak_censored`. The tiers come from measuring on clean windows how often hiding a stretch changes the recorded peak (`python -m storm_join.label_audit` reproduces the rates):
-  - Hiding 6¼ hours where the neighboring counts are under half the window's largest leaves the recorded peak exact in 95–99% of placements, so such runs are ignored. Next to counts of half to nine tenths of the peak it stays exact in 89–92%, and next to counts above nine tenths in 67%, while averaging 94–98% of the true peak.
-  - Hiding 12 hours next to counts above half the peak leaves it exact in only 53–85% of placements, so the label is withheld.
-  - Stretches of 12–15½ hours bordered by counts under half the peak stay exact in 87–97% of placements, but day-long ones only in 79–91%, so a day or more next to any outage withholds the label.
+  A run of 6 to 12 hours next to a count of at least half the window's largest keeps that largest count as a lower-bound label, flagged `peak_censored`; other runs that withhold nothing are ignored. The tiers come from placing virtual unobserved runs at every position of 807 clean windows and measuring how often the recorded peak stays exact, by run length and by border share, the larger neighboring count over the window's largest. `python -m storm_join.label_audit` reproduces the rates and writes `results/label_audit.json`; each tier is quoted at its longest run:
+  - Ignored. A run of up to 11¾ hours bordered by counts under half the peak leaves the recorded peak exact in 90–97% of placements, and one of up to 23¾ hours bordered by counts under a tenth of it in 89–92%.
+  - Lower bound. Next to counts of at least half the peak, 6¼ hours leaves the peak exact in 67–92% of placements, at 94–98% of the true peak on average; 11¾ hours leaves it exact in 53–85%, at 88–95% on average.
+  - Withheld. Twelve hours next to counts of at least a tenth of the peak leaves it exact in only 53–91% of placements, and a day in 37–80%, or 89–92% between zeros and small counts, which still allows a whole outage to hide.
 
-  A nationwide collection gap of 6¼ hours, from 21:45 UTC on 14 September 2018, falls during Florence's height. It censors 36 Florence rows, which hold 98% of that storm's largest reported counts. Withholding them would leave Florence represented only by its least-affected counties. The models use the lower bounds; setting `STORM_JOIN_EXCLUDE_CENSORED=1` drops them (reason `censored_peak`) as a sensitivity check.
+  The cut points sit on a continuous decline, so the rates just inside and just outside a boundary are close. The pooled rates lean on storms with many windows; weighting storms equally lowers the 6¼-hour lower-bound rates to 57–79%.
+
+  A nationwide collection gap of 6¼ hours, from 21:45 UTC on 14 September 2018, falls during Florence's height and accounts for every lower-bound label: 35 Florence rows, holding 97.5% of the storm's largest reported counts. Withholding them would leave Florence represented only by its least-affected counties. On Florence's own observed slots, a hidden 6¼-hour stretch next to counts of at least half the peak leaves the recorded peak exact more often than in the clean sample (99.5%, 98.0% and 82.2% across the three near-peak bands, against 91.6%, 88.7% and 67.2%), so the clean-sample rates are conservative for these rows.
+
+  The models use the lower bounds. As a sensitivity check, export `STORM_JOIN_EXCLUDE_CENSORED=1` before running the model commands (`regression`, `neighbor_prediction`, `allocation_backtest`, `rolling_evaluation`, `spo_plus` and `spo_continuous`) and pass each an `--output-dir`; they refuse to overwrite `storm_join/results`. The switch drops lower-bound rows from every fitting set (reason `censored_peak`) and never from scoring, so each storm is scored on the same counties and fleet as in the main run. The value is read once when Python starts, and a value left exported applies to every later run. The rolling summary records it under `eligibility`, and the split audits count `censored_peak` rows.
 
   Restoration brings counts down gradually, so a large count that vanishes at once means the feed stopped, and a county silent for longer than ever before has more likely lost its feed than all its outages. These rules also withhold some genuinely quiet windows, more often long ones; the build prints withheld rows by window rule. Utility-level gaps inside a county that keeps reporting cannot be detected in county totals.
 - Each outcome window starts at issue. It ends 72 hours after the county's last exposure to the HURDAT2 best track, and lasts at least 96 and at most 240 hours. Exposure means the interpolated 34-knot footprint covers part of the county or the center passes within 100 km. The best track only bounds the outcome. It is never a predictor. Storms missing from HURDAT2, such as potential cyclones that never formed, use 96 hours (`no_best_track_96h`).
@@ -71,6 +75,7 @@ The fit excludes, in this order:
 - windows overlapping another storm for the county
 - untracked counties
 - feed gaps
+- lower-bound (censored) peaks, from fitting only and only when `STORM_JOIN_EXCLUDE_CENSORED=1`
 - outcomes made unknown otherwise
 - counties without 7 clean background days
 - counties without a positive count of customers served
@@ -107,7 +112,7 @@ SPO+ is a secondary result. For this 4:1 shortage-to-idle loss it is not Fisher-
 ## Outputs
 
 - `results/roster.csv` lists each storm's decision and roster counties; the extractor reads it.
-- `results/county_storm.csv` has one row per qualifying county and storm. It includes forecast features, outcome-window bounds and rules, overlapping storms, the tracking flags, feed-gap reason, background peak, peak, excess peak, and outcome diagnostics.
+- `results/county_storm.csv` has one row per qualifying county and storm. It includes forecast features, outcome-window bounds and rules, overlapping storms, the tracking flags, feed-gap reason, the `peak_censored` flag (1 for a lower-bound peak, blank for untracked counties), background peak, peak, excess peak, and outcome diagnostics.
 - `results/storm_screen.csv` records which archived storms triggered and why other storms did not.
 - `results/regression_predictions.csv` contains validation and test predictions for each model and the constant fraction, as fractions and as excess customers out.
 - `results/regression_metrics.json` contains eligibility counts, tuning results, fitted equations, and errors by model and storm.

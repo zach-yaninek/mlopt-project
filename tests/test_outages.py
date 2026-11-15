@@ -315,3 +315,43 @@ def test_window_series_reads_the_raw_states(tmp_path):
     series = outages.window_series(tmp_path, [window("12086")])["AL092022", "12086"]
     assert len(series) == 96 * 4 and series[40] == 5_000
     assert series[160:168] == [outages.UNAVAILABLE] * 8 and series[168] == 3
+
+
+def test_a_day_long_unknown_run_withholds_even_between_zero_counts(tmp_path):
+    records = every("12086", 2)
+    for moment in quarter_hours(ISSUE, 240 * 4):
+        hours = (moment - ISSUE).total_seconds() / 3600
+        if 40 <= hours < 41 or 65.25 <= hours < 66.25:
+            continue  # absent hours around the blanks: zero for a tracked county
+        records.append(("12086", moment, "" if 41 <= hours < 65.25 else (50 if hours == 5 else 2)))
+    write_extract(tmp_path, 2022, sorted(records, key=lambda record: record[1]))
+    summary = outages.summarize_outages(tmp_path, [window("12086", 240)])["AL092022", "12086"]
+    assert summary["missing_count_intervals"] == 97 and summary["feed_gap"] == "unknown_run_during_outage"
+
+
+def test_one_surviving_count_does_not_split_an_unknown_run(tmp_path):
+    records = [(fips, moment, count) for fips, moment, count in outage_with_blank_run("12086", 4, 23.75)
+               if moment != ISSUE + timedelta(hours=15, minutes=45)]
+    records.append(("12086", ISSUE + timedelta(hours=15, minutes=45), 3_563))
+    write_extract(tmp_path, 2022, sorted(records, key=lambda record: record[1]))
+    summary = outages.summarize_outages(tmp_path, [window("12086")])["AL092022", "12086"]
+    # Two 11.75-hour runs around one count are one 23.75-hour run near the peak: withheld, not censored.
+    assert summary["feed_gap"] == "unknown_run_during_outage" and summary["peak_censored"] == 0
+
+
+def test_half_a_day_next_to_a_tenth_of_the_peak_withholds(tmp_path):
+    write_extract(tmp_path, 2022, outage_with_blank_run("12086", 22, 14))  # borders 2,064 and 3 against 5,000
+    summary = outages.summarize_outages(tmp_path, [window("12086")])["AL092022", "12086"]
+    assert summary["feed_gap"] == "unknown_run_during_outage"
+
+
+def test_scattered_blank_slots_do_not_add_up_to_a_long_run(tmp_path):
+    records = every("12086", 2)
+    for i, moment in enumerate(quarter_hours(ISSUE, 96 * 4)):
+        hours = (moment - ISSUE).total_seconds() / 3600
+        blank = 24 <= hours < 84 and i % 8 == 0  # one blank quarter hour every 2 hours for 2.5 days
+        records.append(("12086", moment, "" if blank else (900 if 30 <= hours < 31 else 50)))
+    write_extract(tmp_path, 2022, sorted(records, key=lambda record: record[1]))
+    summary = outages.summarize_outages(tmp_path, [window("12086")])["AL092022", "12086"]
+    assert summary["missing_count_intervals"] == 30  # 7.5 hours of blanks, spread over 60 hours
+    assert summary["feed_gap"] == "" and summary["peak_censored"] == 0 and summary["peak_customers_out"] == 900

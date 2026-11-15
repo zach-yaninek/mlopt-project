@@ -20,7 +20,8 @@ from .allocation_backtest import (
 )
 from .neighbor_prediction import write_csv
 from .regression import (
-    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, load_splits, storm_weights,
+    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, guard_output_dir, load_splits,
+    storm_weights,
 )
 from .spo_continuous_oracle import ContinuousCrewOracle
 from .spo_plus import fit_scaler, loss_groups, recorded_environment
@@ -320,6 +321,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     report, grid, history, storms = compare(args.input)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.output_dir / "spo_continuous_validation.csv", grid)

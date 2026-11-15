@@ -28,7 +28,7 @@ import numpy as np
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
     ALPHAS, RESULTS, SPLIT_YEARS, capped_excess, errors, exposure_array, features_for, fraction_out,
-    load_splits, modeling_arrays, prepare_fit,
+    guard_output_dir, load_splits, modeling_arrays, prepare_fit,
 )
 
 
@@ -421,6 +421,7 @@ def main():
     parser.add_argument("--solver", choices=("python", "julia"), default="python")
     parser.add_argument("--julia", default="julia", help="Julia executable with JuMP and Gurobi installed")
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     run(args.input, args.output_dir, args.solver, args.julia)
 
 

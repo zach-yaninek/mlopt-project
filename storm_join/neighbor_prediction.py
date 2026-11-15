@@ -20,7 +20,7 @@ from sklearn.preprocessing import StandardScaler
 from .neighbors import fit_neighbors
 from .regression import (
     FEATURE_NAMES, RESULTS, TARGET, capped_excess, errors, evaluate_scales, exposure_array, fraction_out,
-    load_splits, modeling_arrays, prediction_rows,
+    guard_output_dir, load_splits, modeling_arrays, prediction_rows,
 )
 
 
@@ -188,6 +188,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     metrics = run(args.input, args.output_dir)
     print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in metrics["test"]["storm_balanced"].items():

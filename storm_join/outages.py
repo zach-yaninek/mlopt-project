@@ -17,10 +17,11 @@ reason in ``feed_gap``, when:
 - unknown slots exceed a quarter of the window (``unknown_share``);
 - no record reports a positive count but some counts are blank or conflicting
   (``unknown_counts_only``);
-- unknown slots run where they could hide much of the peak: for 12 hours or
-  more next to a count at least half the window's largest reported count, or
-  above all of them, or for a day or more next to any positive count
-  (``unknown_run_during_outage``);
+- unknown slots run where they could hide much of the peak: for a day or
+  more, for 12 hours or more next to a count of at least a tenth of the
+  window's largest reported count, or next to a count above all of them
+  (``unknown_run_during_outage``). Known stretches of up to 2 hours do not
+  split a run when shorter than the unknown time on both sides;
 - the window has no records at all and its silence outlasts every quiet spell
   that ended in the 28 days before it (``no_window_records``);
 - a silence of at least 12 hours inside the window starts right after a
@@ -90,6 +91,8 @@ CENSOR_RUN_SLOTS = 24
 CENSOR_WITHHOLD_SLOTS = 48
 CENSOR_LONG_RUN_SLOTS = 96
 CENSOR_BORDER_SHARE = 0.5
+CENSOR_SMALL_SHARE = 0.1
+CENSOR_MERGE_SLOTS = 8
 COVERAGE_REFERENCE_SLOTS = 7 * 96
 COVERAGE_GAP_RATIO = 0.2
 UNKNOWN = (UNAVAILABLE, CONFLICT, GAP)
@@ -200,6 +203,49 @@ def _unknown_runs(values):
         yield start, len(values)
 
 
+def _merged_unknown_runs(values):
+    """Yield ``(start, stop, border)`` for unknown runs, joining runs split by a few known slots.
+
+    A known stretch of at most ``CENSOR_MERGE_SLOTS`` that is shorter than the unknown runs on both sides
+    does not split them, so one surviving count cannot reset a run's length, while scattered blank slots stay
+    apart. A joined run's length is the unknown time it holds.
+    ``border`` is the largest count next to or inside the joined run, with absent slots as zero.
+    """
+    runs = []
+    for start, stop in _unknown_runs(values):
+        gap = start - runs[-1][1] if runs else None
+        if gap is not None and gap <= CENSOR_MERGE_SLOTS and gap < min(runs[-1][2], stop - start):
+            runs[-1][1:] = [stop, runs[-1][2] + stop - start]
+        else:
+            runs.append([start, stop, stop - start])
+    for start, stop, _ in runs:
+        neighbors = [values[start - 1] if start > 0 else ABSENT, values[stop] if stop < len(values) else ABSENT]
+        inside = [value for value in values[start:stop] if value not in UNKNOWN]
+        yield start, stop, max(0, *neighbors, *inside)
+
+
+def _censoring(series, offset, top):
+    """Return ``(withheld, censored)`` from the unknown runs that reach the window at ``offset``.
+
+    The share of a run is its border over the window's largest reported count (or the border, if larger).
+    Runs under 6 hours never count. A run withholds the label if it lasts a day or more, if its border
+    exceeds every reported count, or if it lasts 12 hours or more next to at least a tenth of the peak. A
+    6-12 hour run next to at least half the peak leaves the largest reported count as a lower bound.
+    """
+    withheld = censored = False
+    for start, stop, border in _merged_unknown_runs(series):
+        length = sum(1 for value in series[max(start, offset):stop] if value in UNKNOWN)
+        if stop <= offset or length < CENSOR_RUN_SLOTS:
+            continue
+        share = border / max(top, border) if border > 0 else 0.0
+        if (length >= CENSOR_LONG_RUN_SLOTS or border > top
+                or (length >= CENSOR_WITHHOLD_SLOTS and share >= CENSOR_SMALL_SHARE)):
+            withheld = True
+        elif share >= CENSOR_BORDER_SHARE:
+            censored = True
+    return withheld, censored
+
+
 def _preceding_count(values, start):
     """Return the last reported count before ``start``, skipping unknown slots, or ABSENT."""
     position = start - 1
@@ -254,22 +300,8 @@ def _summarize(outcome, baseline, periods):
             silent_end = True
     # An unknown run can hide the peak when the outage around it is near its height, or when it is long
     # enough to hold a whole outage; one bordered only by small counts cannot. A short run near the height
-    # leaves the largest reported count as a lower bound; a longer one, or one next to a count above every
-    # reported count (a larger count just before issue), withholds the label.
-    top = max(reported, default=0)
-    withheld = censored = False
-    for start, stop in _unknown_runs(series):
-        length = stop - max(start, offset)
-        if stop <= offset or length < CENSOR_RUN_SLOTS:
-            continue
-        border = max(series[start - 1] if start > 0 else ABSENT, series[stop] if stop < len(series) else ABSENT)
-        if border <= 0:
-            continue
-        near_peak = border >= CENSOR_BORDER_SHARE * max(top, border)
-        if length >= CENSOR_LONG_RUN_SLOTS or (near_peak and (length >= CENSOR_WITHHOLD_SLOTS or border > top)):
-            withheld = True
-        elif near_peak:
-            censored = True
+    # leaves the largest reported count as a lower bound. See _censoring for the tiers.
+    withheld, censored = _censoring(series, offset, max(reported, default=0))
     feed_gap = ""
     if unknown > MAX_UNKNOWN_SHARE * len(window):
         feed_gap = "unknown_share"

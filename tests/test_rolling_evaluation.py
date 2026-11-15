@@ -145,7 +145,39 @@ def test_summary_records_eligibility_and_settings_can_be_restricted(county_storm
                                      setting_names=["primary"])
     assert list(summary["settings_results"]) == ["primary"]
     eligibility = summary["eligibility"]
-    assert eligibility["exclude_censored"] is False and eligibility["rows"] >= eligibility["eligible"] > 0
-    assert sum(eligibility["excluded"].values()) == eligibility["rows"] - eligibility["eligible"]
+    assert eligibility["exclude_censored_from_fitting"] is False
+    assert eligibility["rows"] >= eligibility["scored_rows"] == eligibility["fit_rows"] > 0
+    assert sum(eligibility["excluded"].values()) == eligibility["rows"] - eligibility["fit_rows"]
     with pytest.raises(ValueError):
         rolling_evaluation.run(county_storm_csv, tmp_path / "none", seasons=(2023,), setting_names=["no_such_setting"])
+
+
+def test_censored_labels_leave_fitting_but_stay_scored_under_the_switch(county_storm_csv, tmp_path, monkeypatch):
+    from storm_join import regression
+
+    rows = read(county_storm_csv)
+    censored = [index for index, row in enumerate(rows) if row["season"] == "2022" and row["county_tracked"] == "1"][:3]
+    for index in censored:
+        rows[index]["peak_censored"] = "1"
+    path = tmp_path / "censored.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    monkeypatch.setattr(rolling_evaluation, "GRIDS", {
+        "knn": [{"k": 5}], "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
+        "rf": [{"max_depth": 3, "min_samples_leaf": 5, "max_features": 0.8, "n_estimators": 20}],
+    })
+    monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None,))
+    monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
+    monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 20)
+    monkeypatch.setattr(regression, "EXCLUDE_CENSORED", True)
+    summary = rolling_evaluation.run(path, tmp_path / "sensitivity", seasons=(2022, 2023), setting_names=["primary"])
+    eligibility = summary["eligibility"]
+    assert eligibility["exclude_censored_from_fitting"] is True and eligibility["excluded"]["censored_peak"] == 3
+    assert eligibility["scored_rows"] == eligibility["fit_rows"] + 3
+    scored_2022 = {(row["storm_id"], row["fips_code"]) for row in read(tmp_path / "sensitivity" / "rolling_counties.csv")
+                   if row["season"] == "2022" and row["scored"] == "True"}
+    assert {(rows[index]["storm_id"], rows[index]["fips_code"]) for index in censored} <= scored_2022
+    with pytest.raises(SystemExit):
+        regression.guard_output_dir(regression.RESULTS)

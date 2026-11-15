@@ -48,7 +48,8 @@ MODELS = {
     "lasso": (Lasso, ({},)),
     "elastic_net": (ElasticNet, tuple({"l1_ratio": ratio} for ratio in (0.1, 0.25, 0.5, 0.75, 0.9))),
 }
-# Set STORM_JOIN_EXCLUDE_CENSORED=1 to drop lower-bound (censored) peaks as a sensitivity check.
+# Export STORM_JOIN_EXCLUDE_CENSORED=1 before running a model command to fit without lower-bound (censored)
+# peaks, as a sensitivity check. Scored rows keep them; outputs then need their own --output-dir.
 EXCLUDE_CENSORED = os.environ.get("STORM_JOIN_EXCLUDE_CENSORED", "") == "1"
 EXCLUSIONS = (
     "at_or_after_conus_landfall",
@@ -209,6 +210,13 @@ def exclusion_reason(row):
     return next((reason for reason, excluded in zip(EXCLUSIONS, checks) if excluded), None)
 
 
+def guard_output_dir(output_dir):
+    """Refuse to write a censored-label sensitivity run over the main results."""
+    if EXCLUDE_CENSORED and Path(output_dir).resolve() == RESULTS.resolve():
+        raise SystemExit("STORM_JOIN_EXCLUDE_CENSORED=1 is a sensitivity check; pass --output-dir so it does not "
+                         "overwrite the main results in storm_join/results")
+
+
 def load_splits(input_path):
     """Load county–storm rows and audit all filters without changing the source."""
     year_to_split = {year: split for split, years in SPLIT_YEARS.items() for year in years}
@@ -235,6 +243,8 @@ def load_splits(input_path):
             input_storms[split].add(storm)
             audit[split]["input_rows"] += 1
             reason = exclusion_reason(row)
+            if reason == "censored_peak" and split == "test":
+                reason = None  # the sensitivity switch drops censored labels from fitting, never from scoring
             if reason is None:
                 eligible[split].append(row)
             else:
@@ -390,6 +400,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     metrics = run(args.input, args.output_dir)
     test = metrics["test"]
     print("Test storm-balanced RMSE: customers out | fraction of customers served")

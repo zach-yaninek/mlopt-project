@@ -26,8 +26,8 @@ from .allocation_backtest import (
 )
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, load_splits, modeling_arrays,
-    storm_weights,
+    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, guard_output_dir, load_splits,
+    modeling_arrays, storm_weights,
 )
 from .spo_oracle import CrewGridOracle, marginal_costs
 
@@ -459,6 +459,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     run(args.input, args.output_dir)
 
 

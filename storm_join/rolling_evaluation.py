@@ -66,7 +66,8 @@ from .baselines import (
 )
 from .joint_scenarios import storm_scenarios
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
-from .regression import EXCLUDE_CENSORED, RESULTS, capped_excess, exclusion_reason, exposure_array, modeling_arrays
+from . import regression
+from .regression import RESULTS, capped_excess, exclusion_reason, exposure_array, modeling_arrays
 from .risk_allocation import (
     MIP_RELATIVE_GAP, MIP_TIME_LIMIT, budgeted_robust_allocation, cvar, integer_expected_loss_allocation,
     mean_cvar_allocation, scenario_losses,
@@ -430,14 +431,16 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None):
     with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
     reasons = [exclusion_reason(row) for row in rows]
+    # Lower-bound (censored) labels leave the fitting sets under the sensitivity switch but are still scored.
     eligible = [row for row, reason in zip(rows, reasons) if reason is None]
+    scored = [row for row, reason in zip(rows, reasons) if reason in (None, "censored_peak")]
     settings = [setting for setting in all_settings() if setting_names is None or setting.name in setting_names]
     if not settings:
         raise ValueError(f"No setting is named {setting_names}; choose from {[s.name for s in all_settings()]}")
     storm_rows, county_rows, frontier_rows, integer_rows, selections, skipped = [], [], [], [], {}, {}
     ties = {setting.name: {name: [] for name in (*CVAR_LEVELS, "robust")} for setting in settings}
     for season_year in seasons:
-        validation_rows = [row for row in eligible if int(row["season"]) == season_year - 1]
+        validation_rows = [row for row in scored if int(row["season"]) == season_year - 1]
         selection_fit = [row for row in eligible if int(row["season"]) < season_year - 1]
         final_fit = [row for row in eligible if int(row["season"]) < season_year]
         test_rosters = forecast_rosters(input_path, [season_year])
@@ -452,7 +455,7 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None):
         choices = select(selection_block, validation_rows)
         selections[season_year] = choices
         block = Block.build(final_fit, test_rosters,
-                            [row for row in eligible if int(row["season"]) == season_year])
+                            [row for row in scored if int(row["season"]) == season_year])
         season = Season(block, choices=choices)
         print(f"{season_year}: {len(test_rosters)} storms, {len(block.rows)} counties, choices {choices}", flush=True)
         diagnostics = scenario_diagnostics(season)
@@ -482,7 +485,8 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None):
         "protocol": __doc__.split("\n\n", 1)[1].strip(),
         "test_seasons": sorted(selections), "settings": [vars(setting) for setting in settings],
         "eligibility": {
-            "rows": len(rows), "eligible": len(eligible), "exclude_censored": EXCLUDE_CENSORED,
+            "rows": len(rows), "fit_rows": len(eligible), "scored_rows": len(scored),
+            "exclude_censored_from_fitting": regression.EXCLUDE_CENSORED,
             "excluded": dict(sorted(Counter(reason for reason in reasons if reason).items())),
         },
         "selections": {str(year): {key: value for key, value in choice.items()} for year, choice in selections.items()},
@@ -626,6 +630,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     parser.add_argument("--settings", help="comma-separated setting names to run (default: all)")
     args = parser.parse_args()
+    regression.guard_output_dir(args.output_dir)
     summary = run(args.input, args.output_dir, setting_names=args.settings.split(",") if args.settings else None)
     primary = summary["settings_results"]["primary"]
     print(f"Primary setting, {primary['test_storms']} test storms: P [95% interval]")
