@@ -140,3 +140,36 @@ def test_allocation_backtest_runs_with_python_solver(county_storm_csv, tmp_path)
         for row in rows:
             per_storm[row["storm_id"]] = per_storm.get(row["storm_id"], 0) + float(row[f"{policy}_crews"])
         assert max(per_storm.values()) <= allocation_backtest.FLEET_BUDGET + 1e-8
+
+
+def test_customers_served_is_the_median_of_three_estimates(tmp_path):
+    import gzip
+
+    from storm_join.build import read_customers
+
+    mcc = {"10001": 50_000, "10002": 5_000, "10003": 20_000,  # agreeing counties: 0.5 customers per person
+           "37129": 2_544, "37141": 30_000, "48201": 1_827_686, "51530": 1}
+    totals = {"10001": 50_000, "10002": 5_000, "10003": 20_000,
+              "37129": 95_000, "37141": 281_637, "48201": 1_344_930, "12086": 1_809_376}
+    population = {"10001": 100_000, "10002": 10_000, "10003": 40_000, "37129": 200_000, "37141": 52_217,
+                  "48201": 4_092_459, "12086": 2_496_435, "51530": 6_650, "13121": 920_581}
+    (tmp_path / "aux").mkdir()
+    (tmp_path / "aux" / "MCC.csv").write_text("County_FIPS,Customers\n" + "".join(f"{f},{v}\n" for f, v in mcc.items()))
+    with gzip.open(tmp_path / "county_day_2024.csv.gz", "wt") as stream:
+        stream.write("fips_code,date,records,zero_records,blank_records,max_customers_out,max_total_customers\n")
+        stream.write("".join(f"{f},2024-07-01,96,0,0,10,{v}\n" for f, v in totals.items()))
+    customers, source = read_customers(tmp_path, population, population)
+    assert customers["37129"] == 95_000 and source["37129"] == "eaglei_total_customers_2024_2025"  # MCC far too low
+    assert customers["37141"] == 30_000 and source["37141"] == "eaglei_aux:MCC.csv"  # 2024 total far too high
+    assert customers["48201"] == 1_827_686  # both counts below the population estimate: the larger count
+    assert customers["12086"] == 1_809_376  # a lone count within a factor of 3 of the estimate stands
+    assert customers["51530"] == 3_325 and source["51530"] == "population_2010_x_0.500"  # a lone count of 1 does not
+    assert customers["13121"] == 460_290 and source["13121"] == "population_2010_x_0.500"  # no count at all
+
+
+def test_labels_are_capped_at_customers_served():
+    from storm_join.regression import capped_excess
+
+    row = {"peak_excess_customers_out": "1774213", "customers_served": "951391"}
+    assert capped_excess(row) == 951_391
+    assert capped_excess({**row, "peak_excess_customers_out": "5000"}) == 5_000

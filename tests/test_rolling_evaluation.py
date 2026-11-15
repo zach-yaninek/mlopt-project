@@ -131,3 +131,21 @@ def test_skipped_seasons_are_recorded(county_storm_csv, tmp_path, monkeypatch):
     summary = rolling_evaluation.run(county_storm_csv, tmp_path, seasons=(2016, 2023, 2030))
     assert set(summary["skipped_seasons"]) == {"2016", "2030"} and summary["test_seasons"] == [2023]
     assert summary["skipped_seasons"]["2030"]["reason"] == "no storm triggered"
+
+
+def test_summary_records_eligibility_and_settings_can_be_restricted(county_storm_csv, tmp_path, monkeypatch):
+    monkeypatch.setattr(rolling_evaluation, "GRIDS", {
+        "knn": [{"k": 5}], "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
+        "rf": [{"max_depth": 3, "min_samples_leaf": 5, "max_features": 0.8, "n_estimators": 20}],
+    })
+    monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None,))
+    monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
+    monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 20)
+    summary = rolling_evaluation.run(county_storm_csv, tmp_path / "primary_only", seasons=(2023,),
+                                     setting_names=["primary"])
+    assert list(summary["settings_results"]) == ["primary"]
+    eligibility = summary["eligibility"]
+    assert eligibility["exclude_censored"] is False and eligibility["rows"] >= eligibility["eligible"] > 0
+    assert sum(eligibility["excluded"].values()) == eligibility["rows"] - eligibility["eligible"]
+    with pytest.raises(ValueError):
+        rolling_evaluation.run(county_storm_csv, tmp_path / "none", seasons=(2023,), setting_names=["no_such_setting"])

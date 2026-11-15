@@ -19,7 +19,9 @@ from .allocation_backtest import (
     forecast_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
 )
 from .neighbor_prediction import write_csv
-from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, storm_weights
+from .regression import (
+    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, load_splits, storm_weights,
+)
 from .spo_continuous_oracle import ContinuousCrewOracle
 from .spo_plus import fit_scaler, loss_groups, recorded_environment
 
@@ -36,13 +38,13 @@ SEED = 0
 
 def fitting_knots(eligible):
     """Place a knot at each fitting demand within the feasible crew range."""
-    demand = np.array([int(row[TARGET]) for row in eligible]) / CUSTOMERS_PER_CREW
+    demand = np.array([capped_excess(row) for row in eligible]) / CUSTOMERS_PER_CREW
     return np.unique(np.r_[0.0, np.minimum(demand, FLEET_BUDGET), FLEET_BUDGET])
 
 
 def target_costs(rosters, eligible, knots):
     """Encode normalized loss changes, with zero score contributions for missing outcomes."""
-    observed = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible}
+    observed = {(row["storm_id"], row["fips_code"]): capped_excess(row) for row in eligible}
     targets = []
     for storm, rows in rosters.items():
         peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in rows])

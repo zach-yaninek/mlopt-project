@@ -26,7 +26,8 @@ from .allocation_backtest import (
 )
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, modeling_arrays, storm_weights,
+    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, load_splits, modeling_arrays,
+    storm_weights,
 )
 from .spo_oracle import CrewGridOracle, marginal_costs
 
@@ -74,7 +75,7 @@ class DecisionBlock:
     @classmethod
     def build(cls, rosters, eligible):
         """Create fixed-grid cost labels without changing any forecast roster."""
-        observed = {(row["storm_id"], row["fips_code"]): float(row[TARGET]) for row in eligible}
+        observed = {(row["storm_id"], row["fips_code"]): float(capped_excess(row)) for row in eligible}
         features, costs, solutions, objectives, base_losses, sizes, labeled = [], [], [], [], [], [], []
         oracles = {}
         for storm, counties in rosters.items():
@@ -437,7 +438,7 @@ def run(input_path, output_dir):
             })
     write_csv(output_dir / "spo_plus_storms.csv", storm_rows)
     county_rows = []
-    test_labels = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible["test"]}
+    test_labels = {(row["storm_id"], row["fips_code"]): capped_excess(row) for row in eligible["test"]}
     for storm_index, (storm, counties) in enumerate(test.rosters.items()):
         start, stop = test.offsets[storm_index:storm_index + 2]
         oracle_plan = test.solutions[storm_index].reshape(len(counties), -1).sum(axis=1) * STEP

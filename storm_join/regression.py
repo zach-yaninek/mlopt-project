@@ -251,10 +251,19 @@ def load_splits(input_path):
     return eligible, audit, rows_outside_period
 
 
+def capped_excess(row):
+    """Excess peak customers out, capped at customers served: the label every model and policy is scored on.
+
+    EAGLE-I counts occasionally exceed a county's customers where utility reports overlap, so the
+    fraction target is capped at one and the count it implies is capped at customers served.
+    """
+    return min(int(row[TARGET]), int(float(row[EXPOSURE])))
+
+
 def modeling_arrays(rows):
-    """Extract the numerical design, excess peak customers out, and storm weights."""
+    """Extract the numerical design, excess peak customers out capped at customers served, and storm weights."""
     features = np.asarray([features_for(row) for row in rows], dtype=float)
-    target = np.asarray([int(row[TARGET]) for row in rows], dtype=float)
+    target = np.asarray([capped_excess(row) for row in rows], dtype=float)
     if not np.all(np.isfinite(features)) or np.any(features < 0) or np.any(target < 0):
         raise ValueError("Unexpected missing, non-finite, or negative modeling values")
     return features, target, storm_weights([row["storm_id"] for row in rows])

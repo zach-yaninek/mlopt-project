@@ -50,6 +50,7 @@ import argparse
 import csv
 import json
 import time
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -65,7 +66,7 @@ from .baselines import (
 )
 from .joint_scenarios import storm_scenarios
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
-from .regression import RESULTS, TARGET, exclusion_reason, exposure_array, modeling_arrays
+from .regression import EXCLUDE_CENSORED, RESULTS, capped_excess, exclusion_reason, exposure_array, modeling_arrays
 from .risk_allocation import (
     MIP_RELATIVE_GAP, MIP_TIME_LIMIT, budgeted_robust_allocation, cvar, integer_expected_loss_allocation,
     mean_cvar_allocation, scenario_losses,
@@ -136,7 +137,7 @@ class Block:
     def build(cls, fit_rows, rosters, scored_rows):
         (fit_x, fraction, prior, crews), (query_x, customers) = forecast_design(fit_rows, rosters)
         rows = [row for counties in rosters.values() for row in counties]
-        observed = {(row["storm_id"], row["fips_code"]): float(row[TARGET]) for row in scored_rows}
+        observed = {(row["storm_id"], row["fips_code"]): float(capped_excess(row)) for row in scored_rows}
         return cls(
             rosters=rosters, rows=rows, sizes=[len(counties) for counties in rosters.values()],
             fit_storms=np.array([row["storm_id"] for row in fit_rows]), fit_x=fit_x, fit_fraction=fraction,
@@ -420,13 +421,19 @@ def bootstrap_summary(results, policies, rng):
     }
 
 
-def run(input_path, output_dir, seasons=TEST_SEASONS):
-    """Score every policy and setting on each test season after fitting on all earlier seasons."""
+def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None):
+    """Score every policy and setting on each test season after fitting on all earlier seasons.
+
+    ``setting_names`` restricts the run to the named settings, such as ["primary"] for a sensitivity check.
+    """
     started = time.time()
     with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
-    eligible = [row for row in rows if exclusion_reason(row) is None]
-    settings = all_settings()
+    reasons = [exclusion_reason(row) for row in rows]
+    eligible = [row for row, reason in zip(rows, reasons) if reason is None]
+    settings = [setting for setting in all_settings() if setting_names is None or setting.name in setting_names]
+    if not settings:
+        raise ValueError(f"No setting is named {setting_names}; choose from {[s.name for s in all_settings()]}")
     storm_rows, county_rows, frontier_rows, integer_rows, selections, skipped = [], [], [], [], {}, {}
     ties = {setting.name: {name: [] for name in (*CVAR_LEVELS, "robust")} for setting in settings}
     for season_year in seasons:
@@ -461,7 +468,8 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
                         "season": season_year, "storm_id": row["storm_id"], "fips_code": row["fips_code"],
                         "county": row["county"], "customers_served": row["customers_served"],
                         "scored": bool(np.isfinite(block.observed[index])),
-                        "observed_excess_customers_out": row[TARGET] if np.isfinite(block.observed[index]) else "",
+                        "observed_excess_customers_out": (int(block.observed[index])
+                                                          if np.isfinite(block.observed[index]) else ""),
                         **{f"{name}_crews": float(plan[index]) for name, plan in plans.items()},
                     })
                 frontier_rows += frontier(season, budgets)
@@ -473,6 +481,10 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
     summary = {
         "protocol": __doc__.split("\n\n", 1)[1].strip(),
         "test_seasons": sorted(selections), "settings": [vars(setting) for setting in settings],
+        "eligibility": {
+            "rows": len(rows), "eligible": len(eligible), "exclude_censored": EXCLUDE_CENSORED,
+            "excluded": dict(sorted(Counter(reason for reason in reasons if reason).items())),
+        },
         "selections": {str(year): {key: value for key, value in choice.items()} for year, choice in selections.items()},
         "skipped_seasons": {str(year): value for year, value in skipped.items()},
         "risk_plans_tied_with_expected_loss": {
@@ -612,8 +624,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    parser.add_argument("--settings", help="comma-separated setting names to run (default: all)")
     args = parser.parse_args()
-    summary = run(args.input, args.output_dir)
+    summary = run(args.input, args.output_dir, setting_names=args.settings.split(",") if args.settings else None)
     primary = summary["settings_results"]["primary"]
     print(f"Primary setting, {primary['test_storms']} test storms: P [95% interval]")
     for name, values in primary["policies"].items():

@@ -51,6 +51,8 @@ FEATURE_STEPS = {34: {12, 24, 36, 48, 72}, 50: {12, 24, 36, 48, 72}}
 LANDFALL_TOLERANCE_METERS = 15_000
 FALLBACK_CUSTOMERS_PER_PERSON = 0.45
 CUSTOMER_RATIO_BAND = (0.2, 1.2)
+CUSTOMER_AGREEMENT = 1.25
+CUSTOMER_OUTLIER_FACTOR = 3.0
 FIPS_COLUMNS = ("county_fips", "fips_code", "county_fips_code", "fips", "geoid", "countyfips")
 CUSTOMER_COLUMNS = ("customers", "total_customers", "mcc", "customer_count", "modeled_customers", "customers_modeled")
 CUSTOMER_FILE = re.compile(r"mcc", re.IGNORECASE)
@@ -170,28 +172,46 @@ def _recent_total_customers(eaglei_dir, fips_codes):
 def read_customers(eaglei_dir, population, fips_codes):
     """Return customers served per county and the source of each value.
 
-    Each county takes, in order, the EAGLE-I modeled customer count from the
-    release's auxiliary file, the largest total_customers that the 2024–2025
-    files report, or its 2010 population times the median customers-per-person
-    ratio of the counties with either count.
+    Three estimates count the same customers: the EAGLE-I modeled customer
+    count in the release's auxiliary file, the largest total_customers that
+    the 2024–2025 files report, and the 2010 population times the median
+    customers per person of the counties whose two counts agree within 25%.
+    Each count has gross errors in both directions: the modeled count gives
+    New Hanover, NC, 2,544 customers and the 2024 totals give Pender, NC,
+    281,637 for 52,217 residents. A county takes the median of its estimates,
+    which no single gross error can move far. With only one count besides the
+    population estimate, the count stands unless it lies outside a factor of 3
+    of that estimate.
     """
     fips_codes = set(fips_codes)
-    customers, source = {}, {}
     aux, name = _aux_customers(Path(eaglei_dir) / "aux", fips_codes)
-    for fips, value in aux.items():
-        customers[fips], source[fips] = value, f"eaglei_aux:{name}"
-    for fips, value in _recent_total_customers(eaglei_dir, fips_codes - customers.keys()).items():
-        customers[fips], source[fips] = value, "eaglei_total_customers_2024_2025"
-    ratios = [customers[fips] / population[fips] for fips in customers if population.get(fips)]
-    ratio = statistics.median(ratios) if ratios else FALLBACK_CUSTOMERS_PER_PERSON
+    totals = _recent_total_customers(eaglei_dir, fips_codes)
+    agreeing = [(aux[fips] + totals[fips]) / 2 / population[fips] for fips in fips_codes
+                if fips in aux and fips in totals and population.get(fips)
+                and max(aux[fips], totals[fips]) <= CUSTOMER_AGREEMENT * min(aux[fips], totals[fips])]
+    single = [value / population[fips] for counts in (aux, totals) for fips, value in counts.items()
+              if fips in fips_codes and population.get(fips)]
+    ratio = statistics.median(agreeing or single) if agreeing or single else FALLBACK_CUSTOMERS_PER_PERSON
     low, high = CUSTOMER_RATIO_BAND
     if not low <= ratio <= high:
         raise ValueError(f"The median customers per person is {ratio:.3f}, outside {CUSTOMER_RATIO_BAND}; "
                          "check the customer counts in storm_join/inputs/eaglei")
+    customers, source = {}, {}
     for fips in sorted(fips_codes):
-        if fips not in customers and population.get(fips):
-            customers[fips] = int(round(population[fips] * ratio))
-            source[fips] = f"population_2010_x_{ratio:.3f}"
+        counts = [(aux[fips], f"eaglei_aux:{name}")] if fips in aux else []
+        counts += [(totals[fips], "eaglei_total_customers_2024_2025")] if fips in totals else []
+        estimate = (int(round(population[fips] * ratio)), f"population_2010_x_{ratio:.3f}") if population.get(fips) \
+            else None
+        if estimate and len(counts) == 2:
+            customers[fips], source[fips] = sorted(counts + [estimate])[1]
+        elif estimate and len(counts) == 1:
+            value = counts[0][0]
+            plausible = estimate[0] / CUSTOMER_OUTLIER_FACTOR <= value <= estimate[0] * CUSTOMER_OUTLIER_FACTOR
+            customers[fips], source[fips] = counts[0] if plausible else estimate
+        elif counts:
+            customers[fips], source[fips] = sorted(counts)[len(counts) // 2]
+        elif estimate:
+            customers[fips], source[fips] = estimate
     return customers, source
 
 
