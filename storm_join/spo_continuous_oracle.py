@@ -295,6 +295,7 @@ class ContinuousCrewOracle(optModel):
             self._solver.Params.MIPGapAbs = 1e-9
             self._solver.Params.FeasibilityTol = 1e-9
             self._solver.Params.OptimalityTol = 1e-9
+            self._solver.Params.IntFeasTol = 1e-9
             self._crews = self._solver.addVars(self.county_count, lb=0, ub=self.budget)
             self._solver.addConstr(self._crews.sum() <= self.budget)
         knots = self.knots.tolist()

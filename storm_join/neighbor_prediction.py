@@ -3,6 +3,8 @@
 Run from the project root with `python -m storm_join.neighbor_prediction`.
 The input, eligibility filters, features, chronological splits, and
 storm-balanced error metrics are shared with the regularized regressions.
+Neighbors carry their fraction of customers out. Each scenario rescales that
+fraction to the query county's customers served.
 """
 
 import argparse
@@ -16,7 +18,10 @@ import numpy as np
 from sklearn.preprocessing import StandardScaler
 
 from .neighbors import fit_neighbors
-from .regression import FEATURE_NAMES, RESULTS, errors, evaluate, load_splits, modeling_arrays, prediction_rows
+from .regression import (
+    FEATURE_NAMES, RESULTS, TARGET, errors, evaluate_scales, exposure_array, fraction_out,
+    load_splits, modeling_arrays, prediction_rows,
+)
 
 
 GRIDS = {
@@ -50,18 +55,23 @@ def fit_weights(name, parameters, views, target):
     return weights
 
 
-def select_models(views, fit_target, validation_target, validation_storm_weights):
-    """Tune each model against validation storm-balanced RMSE."""
+def select_models(views, fit_fraction, validation_customers, validation_exposure, validation_storm_weights):
+    """Tune each model against validation storm-balanced RMSE in customers out."""
     selected, scores, validation_weights = {}, {}, {}
+    validation_fraction = fraction_out(validation_customers, validation_exposure)
     for name, grid in GRIDS.items():
         best = float("inf")
         scores[name] = []
         for parameters in grid:
-            if parameters.get("k", 0) > len(fit_target):
+            if parameters.get("k", 0) > len(fit_fraction):
                 continue
-            weights = fit_weights(name, parameters, views, fit_target)
-            rmse = errors(validation_target, weights @ fit_target, validation_storm_weights)["rmse"]
-            scores[name].append({"parameters": parameters, "storm_balanced_rmse": rmse})
+            weights = fit_weights(name, parameters, views, fit_fraction)
+            predicted = weights @ fit_fraction
+            rmse = errors(validation_customers, predicted * validation_exposure, validation_storm_weights)["rmse"]
+            scores[name].append({
+                "parameters": parameters, "storm_balanced_rmse": rmse,
+                "storm_balanced_fraction_rmse": errors(validation_fraction, predicted, validation_storm_weights)["rmse"],
+            })
             if rmse < best:
                 best = rmse
                 selected[name] = parameters
@@ -71,11 +81,11 @@ def select_models(views, fit_target, validation_target, validation_storm_weights
     return selected, scores, validation_weights
 
 
-def score_split(rows, actual, fit_target, fit_storm_weights, scenario_weights):
-    """Score weighted means and report the effective number of scenarios."""
-    predictions = {name: weights @ fit_target for name, weights in scenario_weights.items()}
-    predictions["intercept_only"] = np.full(len(rows), fit_storm_weights @ fit_target)
-    report = evaluate(rows, actual, predictions)
+def score_split(rows, actual, exposure, fit_fraction, fit_storm_weights, scenario_weights):
+    """Score weighted mean fractions in both scales and report the effective number of scenarios."""
+    predictions = {name: weights @ fit_fraction for name, weights in scenario_weights.items()}
+    predictions["intercept_only"] = np.full(len(rows), fit_storm_weights @ fit_fraction)
+    report = evaluate_scales(rows, actual, exposure, predictions)
     report["effective_scenarios"] = {}
     for name, weights in scenario_weights.items():
         effective = 1 / np.sum(weights**2, axis=1)
@@ -83,7 +93,7 @@ def score_split(rows, actual, fit_target, fit_storm_weights, scenario_weights):
     return predictions, report
 
 
-def scenario_rows(split, query_rows, fitting_rows, weights_by_model):
+def scenario_rows(split, query_rows, query_exposure, fitting_rows, fit_fraction, weights_by_model):
     """Yield nonzero weights keyed by held-out county–storm and training scenario."""
     for name, matrix in weights_by_model.items():
         for query_index, scenario_index in zip(*np.nonzero(matrix)):
@@ -96,7 +106,9 @@ def scenario_rows(split, query_rows, fitting_rows, weights_by_model):
                 "query_fips_code": query["fips_code"],
                 "scenario_storm_id": scenario["storm_id"],
                 "scenario_fips_code": scenario["fips_code"],
-                "scenario_peak_customers_out": scenario["peak_customers_out"],
+                "scenario_source_excess_customers_out": scenario[TARGET],
+                "scenario_fraction_out": float(fit_fraction[scenario_index]),
+                "scenario_excess_customers_out": float(fit_fraction[scenario_index] * query_exposure[query_index]),
                 "weight": float(matrix[query_index, scenario_index]),
             }
 
@@ -120,23 +132,31 @@ def run(input_path, output_dir):
     test = splits["test"]
     train_x, train_y, train_storm_weights = modeling_arrays(train)
     val_x, val_y, val_storm_weights = modeling_arrays(validation)
-    selected, scores, val_weights = select_models(feature_views(train_x, val_x), train_y, val_y, val_storm_weights)
-    val_predictions, val_report = score_split(validation, val_y, train_y, train_storm_weights, val_weights)
+    train_n, val_n = exposure_array(train), exposure_array(validation)
+    train_f = fraction_out(train_y, train_n)
+    selected, scores, val_weights = select_models(
+        feature_views(train_x, val_x), train_f, val_y, val_n, val_storm_weights)
+    val_predictions, val_report = score_split(validation, val_y, val_n, train_f, train_storm_weights, val_weights)
 
     refit = train + validation
     refit_x, refit_y, refit_storm_weights = modeling_arrays(refit)
+    refit_f = fraction_out(refit_y, exposure_array(refit))
     test_x, test_y, _ = modeling_arrays(test)
+    test_n = exposure_array(test)
     test_views = feature_views(refit_x, test_x)
-    test_weights = {name: fit_weights(name, params, test_views, refit_y) for name, params in selected.items()}
-    test_predictions, test_report = score_split(test, test_y, refit_y, refit_storm_weights, test_weights)
+    test_weights = {name: fit_weights(name, params, test_views, refit_f) for name, params in selected.items()}
+    test_predictions, test_report = score_split(test, test_y, test_n, refit_f, refit_storm_weights, test_weights)
     metrics = {
-        "target": "peak_customers_out",
+        "target": TARGET,
+        "modeled_quantity": "fraction of customers served, capped at one",
         "feature_names": list(FEATURE_NAMES),
         "random_state": SEED,
-        "training": "equal row mass within the Lecture 10 neighborhoods, unweighted tree fitting",
+        "training": "equal row mass within the Lecture 10 neighborhoods, unweighted tree fitting on fractions",
         "knn_distance": "Euclidean distance with fitting-only feature standardization",
         "forest_weights": "average of normalized leaf memberships over the full fitting set in each tree",
-        "evaluation": "storm-balanced errors in customers out, tuning on validation RMSE",
+        "scenarios": "each neighbor's fraction out times the query county's customers served",
+        "evaluation": "storm-balanced errors in customers out, with fraction-scale errors under 'fraction'; "
+                      "tuning on validation RMSE in customers out",
         "split_audit": audit,
         "input_rows_outside_split_years": outside,
         "selected_parameters": selected,
@@ -149,12 +169,12 @@ def run(input_path, output_dir):
     with TemporaryDirectory(dir=output_dir) as temp:
         paths = [Path(temp) / f"neighbor_{name}" for name in ("predictions.csv", "weights.csv", "metrics.json")]
         write_csv(paths[0], chain(
-            prediction_rows("validation", validation, val_y, val_predictions),
-            prediction_rows("test", test, test_y, test_predictions),
+            prediction_rows("validation", validation, val_y, val_n, val_predictions),
+            prediction_rows("test", test, test_y, test_n, test_predictions),
         ))
         write_csv(paths[1], chain(
-            scenario_rows("validation", validation, train, val_weights),
-            scenario_rows("test", test, refit, test_weights),
+            scenario_rows("validation", validation, val_n, train, train_f, val_weights),
+            scenario_rows("test", test, test_n, refit, refit_f, test_weights),
         ))
         paths[2].write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         for path in paths:
@@ -169,9 +189,9 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
     metrics = run(args.input, args.output_dir)
-    print("Test storm-balanced RMSE in customers out")
+    print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in metrics["test"]["storm_balanced"].items():
-        print(f"  {name}: {model_errors['rmse']:,.0f}")
+        print(f"  {name}: {model_errors['rmse']:,.0f} | {metrics['test']['fraction']['storm_balanced'][name]['rmse']:.4f}")
 
 
 if __name__ == "__main__":

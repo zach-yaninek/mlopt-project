@@ -2,10 +2,16 @@
 
 Run from the project root with `python -m storm_join.build` after installing
 the dependencies in requirements.txt. The screen records all 2015–2025 decks.
+Inputs are the compact extracts under storm_join/inputs written by
+`storm_join/extract_inputs.py`. Raw A-decks in nhc_data/atcf also work.
 """
 
 import csv
-from collections import defaultdict
+import gzip
+import math
+import re
+import statistics
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +25,13 @@ from shapely.geometry import Point, shape
 from shapely.geometry.base import BaseGeometry
 
 from .forecasts import read_forecasts, wind_polygon
-from .outages import OutageWindow, summarize_outages
+from .outages import (
+    BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, extract_years, prior_record_days,
+    read_county_days, read_coverage, summarize_outages,
+)
+from .tracks import (
+    MAX_WINDOW, POST_EXPOSURE, exposure_records, forecast_track_features, outcome_window_end, read_best_tracks,
+)
 
 
 HERE = Path(__file__).resolve().parent
@@ -29,12 +41,22 @@ OUTPUTS = HERE / "results"
 COUNTIES = INPUTS / "cb_2021_us_county_500k.zip"
 POPULATION = INPUTS / "co-est2019-alldata.csv"
 BEST_TRACKS = INPUTS / "hurdat2-1851-2025-092326.txt"
+EAGLEI = INPUTS / "eaglei"
+ATCF_DIRECTORIES = (INPUTS / "atcf", ROOT / "nhc_data" / "atcf")
 NON_CONUS = {"02", "15", "60", "66", "69", "72", "78"}
+SEASONS = range(2015, 2026)
 MIN_OVERLAP = 0.05
 TRIGGER_STEPS = {12, 24, 36, 48}
-FEATURE_STEPS = {34: {12, 24, 36, 48, 72}, 50: {12, 24, 36, 48, 72}, 64: {12, 24, 36}}
-OUTCOME_LENGTH = timedelta(hours=96)
+FEATURE_STEPS = {34: {12, 24, 36, 48, 72}, 50: {12, 24, 36, 48, 72}}
 LANDFALL_TOLERANCE_METERS = 15_000
+FALLBACK_CUSTOMERS_PER_PERSON = 0.45
+CUSTOMER_RATIO_BAND = (0.2, 1.2)
+FIPS_COLUMNS = ("county_fips", "fips_code", "county_fips_code", "fips", "geoid", "countyfips")
+CUSTOMER_COLUMNS = ("customers", "total_customers", "mcc", "customer_count", "modeled_customers", "customers_modeled")
+CUSTOMER_FILE = re.compile(r"mcc", re.IGNORECASE)
+STRONG_CONTACT_KT = 34
+HURRICANE_KT = 64
+HURRICANE_TAIL = timedelta(days=14)
 
 
 @dataclass(frozen=True)
@@ -80,6 +102,97 @@ def read_population():
             for row in csv.DictReader(stream)
             if row["SUMLEV"] == "050"
         }
+
+
+def _aux_customers(aux_dir, fips_codes):
+    """Read modeled customer counts from the release's auxiliary CSV, preferring one named like MCC."""
+    candidates = []
+    for path in sorted(Path(aux_dir).glob("*.csv")):
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("latin-1")
+        rows = list(csv.reader(text.splitlines()))
+        if not rows:
+            continue
+        columns = {name.strip().lower().replace(" ", "_"): position for position, name in enumerate(rows[0])}
+        fips_column = next((columns[name] for name in FIPS_COLUMNS if name in columns), None)
+        customer_column = next((columns[name] for name in CUSTOMER_COLUMNS if name in columns), None)
+        if fips_column is not None and customer_column is not None:
+            candidates.append((path, rows[1:], fips_column, customer_column))
+    if not candidates:
+        return {}, None
+    named = [candidate for candidate in candidates if CUSTOMER_FILE.search(candidate[0].name)]
+    if len(named) == 1:
+        path, rows, fips_column, customer_column = named[0]
+    elif len(candidates) == 1:
+        path, rows, fips_column, customer_column = candidates[0]
+    else:
+        raise ValueError("Several auxiliary files could hold customer counts: "
+                         f"{[candidate[0].name for candidate in candidates]}. Keep one, such as MCC.csv.")
+    values = {}
+    for row in rows:
+        if len(row) <= max(fips_column, customer_column):
+            continue
+        fips = row[fips_column].strip().split(".")[0].zfill(5)
+        try:
+            value = float(row[customer_column].strip().replace(",", ""))
+        except ValueError:
+            continue
+        if not math.isfinite(value) or value <= 0:
+            continue
+        value = int(round(value))
+        if values.setdefault(fips, value) != value:
+            raise ValueError(f"{path.name} lists county {fips} twice with different customer counts")
+    return {fips: value for fips, value in values.items() if fips in fips_codes}, path.name
+
+
+def _recent_total_customers(eaglei_dir, fips_codes):
+    """Largest positive total_customers that the 2024–2025 county-day files report per county."""
+    wanted = {fips.encode("ascii") for fips in fips_codes}
+    totals = {}
+    for year in (2024, 2025):
+        path = Path(eaglei_dir) / f"county_day_{year}.csv.gz"
+        if not path.is_file():
+            continue
+        with gzip.open(path, "rb") as stream:
+            stream.readline()
+            for line in stream:
+                if line[:5] in wanted:
+                    total = line.rstrip(b"\r\n").rsplit(b",", 1)[1]
+                    if total.isdigit() and int(total) > 0:
+                        fips = line[:5].decode()
+                        totals[fips] = max(totals.get(fips, 0), int(total))
+    return totals
+
+
+def read_customers(eaglei_dir, population, fips_codes):
+    """Return customers served per county and the source of each value.
+
+    Each county takes, in order, the EAGLE-I modeled customer count from the
+    release's auxiliary file, the largest total_customers that the 2024–2025
+    files report, or its 2010 population times the median customers-per-person
+    ratio of the counties with either count.
+    """
+    fips_codes = set(fips_codes)
+    customers, source = {}, {}
+    aux, name = _aux_customers(Path(eaglei_dir) / "aux", fips_codes)
+    for fips, value in aux.items():
+        customers[fips], source[fips] = value, f"eaglei_aux:{name}"
+    for fips, value in _recent_total_customers(eaglei_dir, fips_codes - customers.keys()).items():
+        customers[fips], source[fips] = value, "eaglei_total_customers_2024_2025"
+    ratios = [customers[fips] / population[fips] for fips in customers if population.get(fips)]
+    ratio = statistics.median(ratios) if ratios else FALLBACK_CUSTOMERS_PER_PERSON
+    low, high = CUSTOMER_RATIO_BAND
+    if not low <= ratio <= high:
+        raise ValueError(f"The median customers per person is {ratio:.3f}, outside {CUSTOMER_RATIO_BAND}; "
+                         "check the customer counts in storm_join/inputs/eaglei")
+    for fips in sorted(fips_codes):
+        if fips not in customers and population.get(fips):
+            customers[fips] = int(round(population[fips] * ratio))
+            source[fips] = f"population_2010_x_{ratio:.3f}"
+    return customers, source
 
 
 def read_landfall_audit(storm_ids, county_index):
@@ -132,14 +245,14 @@ def choose_advisory(forecasts, counties, county_index):
 
 
 def county_features(forecast, counties, county_index):
-    """Construct same-horizon features from the frozen advisory only."""
+    """Construct same-horizon wind-field features from the frozen advisory only."""
     max_shares = defaultdict(lambda: dict.fromkeys(FEATURE_STEPS, 0.0))
     first_lead = {}
     max_wind = defaultdict(int)
     available_steps = set()
     for snapshot in forecast.snapshots:
         threshold = snapshot.threshold_kt
-        if snapshot.tau_hours not in FEATURE_STEPS[threshold]:
+        if threshold not in FEATURE_STEPS or snapshot.tau_hours not in FEATURE_STEPS[threshold]:
             continue
         lead = (snapshot.valid_utc - forecast.issued_utc).total_seconds() / 3600
         if threshold == 34:
@@ -150,36 +263,72 @@ def county_features(forecast, counties, county_index):
                 first_lead[index] = min(first_lead.get(index, lead), lead)
                 max_wind[index] = max(max_wind[index], snapshot.max_wind_kt)
 
-    initial_shares = {}
-    for snapshot in forecast.initial_radii:
-        if snapshot.threshold_kt == 34:
-            initial_shares.update(county_overlaps(snapshot, counties, county_index))
-
     for index in sorted(first_lead, key=lambda index: counties[index].fips):
-        yield counties[index], {
+        yield index, {
             **{f"max_{threshold}kt_overlap_share": round(share, 8) for threshold, share in max_shares[index].items()},
             "first_34kt_overlap_hours": first_lead[index],
-            "initial_34kt_overlap_share": round(initial_shares.get(index, 0.0), 8),
             "max_overlapping_forecast_wind_kt": max_wind[index],
             "available_34kt_forecast_steps": len(available_steps),
         }
 
 
 def overlapping_windows(windows):
-    """Flag all county–storm windows that share time with another storm's window."""
+    """Map each county–storm window to the other storms whose windows for the county share time with it."""
     by_county = defaultdict(list)
     for window in windows:
         by_county[window.fips_code].append(window)
-    conflicts = set()
+    overlaps = defaultdict(set)
     for county_windows in by_county.values():
-        active = []
-        for window in sorted(county_windows, key=lambda window: window.start):
-            active = [other for other in active if other.end > window.start]
-            if active:
-                conflicts.add((window.storm_id, window.fips_code))
-                conflicts.update((other.storm_id, other.fips_code) for other in active)
-            active.append(window)
-    return conflicts
+        for window in county_windows:
+            for other in county_windows:
+                if other.storm_id != window.storm_id and other.start < window.end and window.start < other.end:
+                    overlaps[window.storm_id, window.fips_code].add(other.storm_id)
+    return overlaps
+
+
+def exposure_periods(storm_id, index, issue, end, exposures):
+    """Other storms' background exclusions for a county, and the storms overlapping its outcome window.
+
+    ``exposures`` maps storm IDs to ``exposure_records`` results. Another
+    storm overlaps the window when its strong contact with the county, a
+    34-knot footprint or a center within 100 km of a storm of at least 34
+    knots, comes within 72 hours of the window. The background skips every
+    contact from first exposure to 72 hours after the last, or 14 days after
+    it when a hurricane's footprint covered the county, since restoration
+    can outlast three days. It also skips the storm's own exposure before issue.
+    """
+    periods, overlapping = [], set()
+    for other_id, records in exposures.items():
+        hits = records.get(index)
+        if not hits:
+            continue
+        if other_id == storm_id:
+            before = [hit.time for hit in hits if hit.time < issue]
+            if before:
+                periods.append((before[0], issue))
+            continue
+        severe = any(hit.footprint and hit.max_wind_kt >= HURRICANE_KT for hit in hits)
+        low, high = hits[0].time, hits[-1].time + (HURRICANE_TAIL if severe else POST_EXPOSURE)
+        if high > issue - BASELINE_LOOKBACK and low < issue:
+            periods.append((low, high))
+        strong = [hit.time for hit in hits if hit.footprint or hit.max_wind_kt >= STRONG_CONTACT_KT]
+        if strong and strong[0] < end and strong[-1] + POST_EXPOSURE > issue:
+            overlapping.add(other_id)
+    return periods, overlapping
+
+
+def adeck_paths():
+    """Use the official-forecast extract when present, otherwise the raw archive."""
+    for directory in ATCF_DIRECTORIES:
+        decks = sorted(
+            (path for path in directory.glob("aal[0-9][0-9]20[12][0-9].dat.gz") if int(path.name[5:9]) in SEASONS),
+            key=lambda path: (path.name[5:9], path.name[3:5]),
+        )
+        if decks:
+            if {int(path.name[5:9]) for path in decks} != set(SEASONS):
+                raise ValueError(f"Expected Atlantic A-decks for every season 2015–2025 in {directory}")
+            return decks
+    raise ValueError("No Atlantic A-decks found; run storm_join/extract_inputs.py or place them in nhc_data/atcf")
 
 
 def write_results(county_rows, storm_rows):
@@ -196,31 +345,48 @@ def write_results(county_rows, storm_rows):
             (Path(work) / name).replace(OUTPUTS / name)
 
 
+def write_roster(decisions, counties):
+    """Write the forecast rosters the extractor needs, before any outage data is read."""
+    OUTPUTS.mkdir(exist_ok=True)
+    with (OUTPUTS / "roster.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["storm_id", "fips_code", "decision_issued_utc"])
+        for storm_id, decision, roster in decisions:
+            for index, _ in roster:
+                writer.writerow([storm_id, counties[index].fips, utc(decision.issued_utc)])
+
+
+def outcome_columns(summary, tracked):
+    """Withhold outcome labels for untracked counties; feed gaps arrive without a peak."""
+    labels = ("peak_customers_out", "first_peak_utc", "intervals_at_peak", "peak_in_final_6h",
+              "background_peak_customers_out", "baseline_median_customers_out")
+    values = {key: ("" if value is None else value) for key, value in summary.items()}
+    if not tracked:
+        values.update(dict.fromkeys(labels, ""))
+    peak, background = values["peak_customers_out"], values["background_peak_customers_out"]
+    values["peak_excess_customers_out"] = max(peak - background, 0) if "" not in (peak, background) else ""
+    return values
+
+
 def main():
-    """Screen advisories, overlay forecasts, and join EAGLE-I once per year."""
-    paths = (ROOT / "nhc_data" / "atcf").glob("aal[0-9][0-9]20[12][0-9].dat.gz")
-    decks = sorted(
-        (path for path in paths if 2015 <= int(path.name[5:9]) <= 2025),
-        key=lambda path: (path.name[5:9], path.name[3:5]),
-    )
-    if not decks or {int(path.name[5:9]) for path in decks} != set(range(2015, 2026)):
-        raise ValueError("Expected Atlantic A-decks for every season 2015–2025")
+    """Screen advisories, overlay forecasts, and join EAGLE-I once per extract file."""
+    decks = adeck_paths()
     counties = read_counties()
     county_index = STRtree([county.geometry for county in counties])
     population = read_population()
-    names, landfalls = read_landfall_audit({path.name[1:9].upper() for path in decks}, county_index)
+    storm_ids = {path.name[1:9].upper() for path in decks}
+    names, landfalls = read_landfall_audit(storm_ids, county_index)
 
-    county_rows, storm_rows, windows = [], [], []
+    storm_rows, decisions = [], []
     for path in decks:
         storm_id = path.name[1:9].upper()
-        season = int(storm_id[-4:])
         forecasts = read_forecasts(path)
         decision = choose_advisory(forecasts, counties, county_index)
         landfall = landfalls.get(storm_id)
         screen = {
             "storm_id": storm_id,
             "storm_name": names.get(storm_id, ""),
-            "season": season,
+            "season": int(storm_id[-4:]),
             "routine_advisories": len(forecasts),
             "status": "no_conus_trigger" if forecasts else "no_routine_advisory",
             "decision_cycle_utc": "",
@@ -231,51 +397,119 @@ def main():
             "county_count": 0,
         }
         if decision is not None:
-            issue = decision.issued_utc
-            end = issue + OUTCOME_LENGTH
-            after_landfall = int(landfall is not None and issue >= landfall)
+            roster = list(county_features(decision, counties, county_index))
             screen.update({
                 "status": "triggered",
                 "decision_cycle_utc": utc(decision.cycle_utc),
+                "decision_issued_utc": utc(decision.issued_utc),
+                "decision_technique": decision.technique,
+                "issue_at_or_after_conus_landfall": int(landfall is not None and decision.issued_utc >= landfall),
+                "county_count": len(roster),
+            })
+            decisions.append((storm_id, decision, roster))
+            print(f"{storm_id} {screen['storm_name']}: {len(roster)} counties, issue {utc(decision.issued_utc)}",
+                  flush=True)
+        storm_rows.append(screen)
+    if not decisions:
+        raise ValueError("No Atlantic storm triggered in the contiguous U.S.")
+    write_roster(decisions, counties)
+
+    best_tracks = read_best_tracks(BEST_TRACKS, seasons=SEASONS)
+    candidates = {index for _, _, roster in decisions for index, _ in roster}
+    exposures = {storm_id: exposure_records(fixes, counties, county_index, candidates)
+                 for storm_id, fixes in sorted(best_tracks.items())}
+    missing_tracks = sorted(storm_id for storm_id, _, _ in decisions if storm_id not in best_tracks)
+    if missing_tracks:
+        print(f"WARNING: no HURDAT2 track for {missing_tracks}; their windows use the 96-hour minimum", flush=True)
+
+    screens = {row["storm_id"]: row for row in storm_rows}
+    county_rows, windows, exclusions, exposure_overlaps = [], [], {}, {}
+    for storm_id, decision, roster in decisions:
+        issue, screen = decision.issued_utc, screens[storm_id]
+        landfall = landfalls.get(storm_id)
+        track = forecast_track_features(decision, [counties[index] for index, _ in roster])
+        own = exposures.get(storm_id, {})
+        for index, features in roster:
+            county = counties[index]
+            inside = [hit.time for hit in own.get(index, ()) if issue <= hit.time <= issue + MAX_WINDOW]
+            last = inside[-1] if inside else None
+            end, rule = outcome_window_end(issue, last)
+            if storm_id not in best_tracks:
+                rule = "no_best_track_96h"
+            key = (storm_id, county.fips)
+            windows.append(OutageWindow(storm_id, county.fips, issue, end))
+            exclusions[key], exposure_overlaps[key] = exposure_periods(storm_id, index, issue, end, exposures)
+            county_rows.append({
+                "storm_id": storm_id,
+                "storm_name": screen["storm_name"],
+                "season": screen["season"],
+                "fips_code": county.fips,
+                "county": county.name,
+                "state_fips": county.fips[:2],
+                "decision_cycle_utc": utc(decision.cycle_utc),
                 "decision_issued_utc": utc(issue),
                 "decision_technique": decision.technique,
-                "issue_at_or_after_conus_landfall": after_landfall,
+                "population_2010": population.get(county.fips),
+                "land_area_km2": round(county.land_area_km2, 6),
+                **features,
+                **track[county.fips],
+                "first_landfall_near_conus_utc": utc(landfall),
+                "issue_at_or_after_conus_landfall": screen["issue_at_or_after_conus_landfall"],
+                "best_track_available": int(storm_id in best_tracks),
+                "best_track_exposed": int(last is not None),
+                "best_track_last_exposure_utc": utc(last),
+                "outage_window_start_utc": utc(issue),
+                "outage_window_end_exclusive_utc": utc(end),
+                "outage_window_rule": rule,
             })
-            for county, features in county_features(decision, counties, county_index):
-                windows.append(OutageWindow(storm_id, county.fips, issue, end))
-                county_rows.append({
-                    "storm_id": storm_id,
-                    "storm_name": screen["storm_name"],
-                    "season": season,
-                    "fips_code": county.fips,
-                    "county": county.name,
-                    "state_fips": county.fips[:2],
-                    "decision_cycle_utc": utc(decision.cycle_utc),
-                    "decision_issued_utc": utc(issue),
-                    "decision_technique": decision.technique,
-                    "population_2010": population.get(county.fips),
-                    "land_area_km2": round(county.land_area_km2, 6),
-                    **features,
-                    "first_landfall_near_conus_utc": utc(landfall),
-                    "issue_at_or_after_conus_landfall": after_landfall,
-                    "outage_window_start_utc": utc(issue),
-                    "outage_window_end_exclusive_utc": utc(end),
-                })
-                screen["county_count"] += 1
-            print(f"{storm_id} {screen['storm_name']}: {screen['county_count']} counties, issue {utc(issue)}", flush=True)
-        storm_rows.append(screen)
 
-    if not county_rows:
-        raise ValueError("No Atlantic storm triggered in the contiguous U.S.")
-    conflicts = overlapping_windows(windows)
-    print(f"Joining {len(windows):,} county–storm windows to EAGLE-I", flush=True)
-    outcomes = summarize_outages(ROOT / "outage_data", windows)
+    roster_overlaps = overlapping_windows(windows)
+    roster_fips = {row["fips_code"] for row in county_rows}
+    first_year = min(window.start - BASELINE_LOOKBACK for window in windows).year
+    last_year = max(window.end for window in windows).year
+    years = sorted(year for year in extract_years(EAGLEI) if first_year - 1 <= year <= last_year + 1)
+    if not years:
+        raise FileNotFoundError(f"No EAGLE-I extracts in {EAGLEI}; run storm_join/extract_inputs.py "
+                                "--roster storm_join/results/roster.csv, which this build has just written")
+    county_days = read_county_days(EAGLEI, roster_fips, years)
+    coverage = read_coverage(EAGLEI, years)
+    data_start = datetime.fromtimestamp(min(coverage) * 900, UTC).date() if coverage else None
+    print(f"Joining {len(windows):,} county–storm windows to EAGLE-I extracts for {years[0]}–{years[-1]}", flush=True)
+    outcomes = summarize_outages(EAGLEI, windows, county_days, exclusions, coverage)
+    customers, customer_source = read_customers(EAGLEI, population, roster_fips)
     for row in county_rows:
         key = (row["storm_id"], row["fips_code"])
-        row["overlapping_outage_window"] = int(key in conflicts)
-        row.update(outcomes[key])
+        issue = datetime.fromisoformat(row["decision_issued_utc"].replace("Z", "+00:00"))
+        others = roster_overlaps.get(key, set()) | exposure_overlaps[key]
+        recent = prior_record_days(county_days, row["fips_code"], issue, RECENT_LOOKBACK_DAYS)
+        lookback = TRACKING_LOOKBACK_DAYS if data_start is None else min(
+            TRACKING_LOOKBACK_DAYS, max(0, (issue.date() - data_start).days))
+        row["overlapping_outage_window"] = int(bool(others))
+        row["overlapping_storms"] = ";".join(sorted(others))
+        row["customers_served"] = customers.get(row["fips_code"], "")
+        row["customers_source"] = customer_source.get(row["fips_code"], "")
+        row["prior_record_days"] = prior_record_days(county_days, row["fips_code"], issue)
+        row["tracking_lookback_days"] = lookback
+        row["recent_record_days"] = recent
+        row["county_tracked"] = int(recent > 0)
+        row.update(outcome_columns(outcomes[key], recent > 0))
     write_results(county_rows, storm_rows)
+
     print(f"Wrote {len(county_rows):,} county–storm rows and {len(storm_rows)} storm screening rows", flush=True)
+    print(f"Customer sources: {dict(Counter(row['customers_source'].split(':')[0] for row in county_rows))}",
+          flush=True)
+    lapsed = sum(1 for row in county_rows if row["prior_record_days"] and not row["recent_record_days"])
+    untracked = Counter((row["state_fips"], row["season"]) for row in county_rows if not row["county_tracked"])
+    print(f"Untracked county–storm rows by (state, season): {dict(sorted(untracked.items()))}; "
+          f"{lapsed} of them had records earlier in the year", flush=True)
+    feed_gaps = Counter(row["feed_gap"] for row in county_rows if row["county_tracked"] and row["feed_gap"])
+    print(f"Feed gaps among tracked rows: {dict(feed_gaps)}", flush=True)
+    by_kind = Counter("roster window" if key in roster_overlaps else "best-track exposure"
+                      for key in exposure_overlaps if roster_overlaps.get(key) or exposure_overlaps[key])
+    print(f"Rows overlapping another storm: {dict(by_kind)}", flush=True)
+    withheld = Counter((row["outage_window_rule"], row["feed_gap"]) for row in county_rows
+                       if row["county_tracked"] and row["feed_gap"])
+    print(f"Feed gaps by window rule: {dict(sorted(withheld.items()))}", flush=True)
 
 
 if __name__ == "__main__":

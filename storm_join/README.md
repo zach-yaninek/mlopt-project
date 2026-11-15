@@ -1,39 +1,100 @@
 # Historical county–storm join and regression baselines
 
-Run from the project root with Python 3.13. The build streams the annual EAGLE-I files in place. The two model commands fit and evaluate their respective baselines on the resulting table.
+Run from the project root with Python 3.13. The build reads compact, committed extracts under `storm_join/inputs`. The model commands fit and evaluate their baselines on the resulting table.
 
 ```bash
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.build
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.regression
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.neighbor_prediction
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.allocation_backtest
 ```
+
+## Inputs and extracts
+
+The raw EAGLE-I annual CSVs are several GB each. `extract_inputs.py` needs only the Python standard library. It streams the raw archives once and writes the files the build reads:
+
+- `inputs/eaglei/eaglei_outages_YYYY.csv.gz` holds every quarter-hour record in the YYYY file for each roster county, from 35 days before to 14 days after its decision. A record dated in the neighboring year stays with its file, and the build routes it by its own timestamp.
+- `inputs/eaglei/county_day_YYYY.csv.gz` gives nationwide record counts and daily maxima for every county and day with a record.
+- `inputs/eaglei/coverage_YYYY.csv.gz` counts records nationwide in each quarter hour. It shows collection gaps and where the data ends.
+- `inputs/eaglei/aux/` holds small auxiliary files from the EAGLE-I release, such as modeled customer counts.
+- `inputs/atcf/` holds the official-forecast lines of each A-deck.
+- `inputs/eaglei/MANIFEST.json` records sources, parameters, row counts, each file's time range, anomaly counts with examples, and checksums.
+
+```bash
+python storm_join/extract_inputs.py --outage-dir outage_data --atcf-dir nhc_data/atcf
+```
+
+A line whose FIPS code, field count, or timestamp cannot be parsed stops the extractor, because its records would otherwise read as zero customers out. `--max-malformed N` accepts a known number of junk lines. Counts that are not nonnegative integers and timestamps off the quarter-hour grid are reported and later treated as unknown.
+
+The extract follows the forecast rosters in `results/roster.csv`, which the build writes before it reads any outage data, or in `results/county_storm.csv` before the first build. Rosters depend only on the A-decks. The build checks every requested county-day against the nationwide summary and stops if the extract does not cover the current roster.
 
 ## Decision and outcome
 
 - Screen the 2015–2025 Atlantic A-decks for the contiguous U.S. The decision is the first routine NHC advisory whose 34-knot footprint covers at least 5% of a county at a forecast snapshot within 45 hours of issue. Routine issues use the nominal synoptic time plus three hours. If a special advisory superseded a routine forecast, use the original `OFCO` record. [NHC ATCF archive](https://ftp.nhc.noaa.gov/atcf/archive/) · [NHC advisory timing and horizons](https://www.nhc.noaa.gov/verification/verify2.shtml)
-- At that decision, keep counties with at least 5% overlap at a 34-knot forecast snapshot through 69 hours. Construct wind footprints from quadrant radii. The 34- and 50-knot features use nominal forecast hours 12, 24, 36, 48, and 72. The 64-knot features use nominal hours 12, 24, and 36. Each area share is the maximum at a single snapshot. First overlap is the earliest qualifying snapshot time relative to issue. Maximum overlapping forecast wind is the storm's forecast maximum sustained wind at a qualifying snapshot. It represents storm intensity. The 34-knot availability count counts archived positive-radius snapshots at the common forecast horizons.
-- Use 2021 county cartographic boundaries, with their generalized shoreline and legacy Connecticut FIPS. Overlap shares are approximate. The population feature uses the fixed 2010 Census count and the population–overlap interaction assumes uniform population within a county. [Census boundaries](https://www.census.gov/geographies/mapping-files/2021/geo/carto-boundary-file.html) · [Census population field documentation](https://www2.census.gov/programs-surveys/popest/technical-documentation/file-layouts/2010-2019/co-est2019-alldata.pdf)
-- The target is the maximum reported EAGLE-I customer count in the 96 hours starting at issue. Counts reflect all outages reported in that window. Absent observations and blank counts remain unavailable. A recorded zero is a valid observation. Identical duplicates count once and conflicting counts invalidate the slot. [EAGLE-I release](https://doi.org/10.6084/m9.figshare.24237376)
-- The landfall audit uses the first HURDAT2 landfall position within 15 km of a contiguous U.S. county. The tolerance allows for rounded coordinates and generalized boundaries. Keep offshore storms with forecast exposure. Flag decisions at or after a nearby landfall and label windows that overlap another selected storm for the same county. [NHC HURDAT2](https://www.nhc.noaa.gov/data/#hurdat)
+- At that decision, keep counties with at least 5% overlap at a 34-knot forecast snapshot through 69 hours.
+- Wind features use footprints built from quadrant radii at nominal forecast hours 12, 24, 36, 48, and 72, for 34 and 50 knots. Each area share is the maximum at a single snapshot, and first overlap is the earliest qualifying snapshot relative to issue. Maximum overlapping forecast wind is the storm's forecast maximum sustained wind at a qualifying snapshot.
+- Track features use only the frozen advisory. Official positions from forecast hour 3 (issue) to the last published hour are interpolated hourly. For each county they give the closest approach of the forecast center (zero once it is inside), the hours from issue to that approach, the forecast intensity then, and the forward speed of the official segment containing it. NHC published 120-hour tracks in every season.
+- The 64-knot overlap is no longer a feature: radii out to 36 hours never reached a county at the decision, so it was zero in every row.
+- Use 2021 county cartographic boundaries, with their generalized shoreline and legacy Connecticut FIPS. Overlap shares are approximate. [Census boundaries](https://www.census.gov/geographies/mapping-files/2021/geo/carto-boundary-file.html)
+- Customers served come, county by county, from the EAGLE-I modeled customer counts in the release's auxiliary file (`MCC.csv` when several files qualify), then from the largest positive `total_customers` the 2024–2025 files report, then from the 2010 Census population times the median customers-per-person ratio of the others. The build stops if a file lists a county twice with different counts or the median ratio falls outside 0.2–1.2. `customers_source` records which applies. [Census population field documentation](https://www2.census.gov/programs-surveys/popest/technical-documentation/file-layouts/2010-2019/co-est2019-alldata.pdf)
+- EAGLE-I writes a record when a county reports customers out: the 2015–2021 files contain no explicit zeros. An absent quarter-hour therefore counts as zero customers out for a county EAGLE-I tracks. A county is tracked if it has an EAGLE-I record in the 28 days before the decision date, which uses no information from the storm itself and drops counties whose coverage lapsed. `prior_record_days` counts record days over the previous 365 days, or since the data begin (`tracking_lookback_days`). Untracked counties have no label. [EAGLE-I release](https://doi.org/10.6084/m9.figshare.24237376)
+- A quarter hour in which reporting collapsed nationwide, with no record anywhere or under a fifth of the median count over the previous 7 days, is a collection gap. The trailing reference keeps a collapse lasting days from setting its own baseline. Gaps, the time after the data end, blank or invalid counts, timestamps off the quarter-hour grid, and conflicting duplicates are unknown, not zero. Identical duplicates count once.
+- A county's own feed can fail. A silence is a run of absent quarter hours, joined across collection gaps and counted from its start even if that was before the decision. `feed_gap` withholds the label when:
+  - unknown slots exceed a quarter of the window (`unknown_share`);
+  - no record reports a positive count but some counts are blank or conflicting (`unknown_counts_only`);
+  - unknown slots run for at least 6 hours next to a positive count, where they could hide the peak (`unknown_run_during_outage`);
+  - the window has no records and its silence outlasts every quiet spell that ended in the 28 days before it (`no_window_records`);
+  - a silence of at least 12 hours inside the window begins right after at least 1,000 customers out, or after at least 100 when the feed later returns and the silence outlasts every earlier quiet spell (`absent_run_after_outage`);
+  - the window ends in a silence of at least 12 hours that outlasts every earlier quiet spell (`silent_until_window_end`).
+
+  Restoration brings counts down gradually, so a large count that vanishes at once means the feed stopped, and a county silent for longer than ever before has more likely lost its feed than all its outages. These rules also withhold some genuinely quiet windows, more often long ones; the build prints withheld rows by window rule. Utility-level gaps inside a county that keeps reporting cannot be detected in county totals.
+- Each outcome window starts at issue. It ends 72 hours after the county's last exposure to the HURDAT2 best track, and lasts at least 96 and at most 240 hours. Exposure means the interpolated 34-knot footprint covers part of the county or the center passes within 100 km. The best track only bounds the outcome. It is never a predictor. Storms missing from HURDAT2, such as potential cyclones that never formed, use 96 hours (`no_best_track_96h`).
+- Every 2015–2025 HURDAT2 storm is checked against every roster county. A row overlaps another storm, and is excluded, when another storm's roster window for the county shares time with its window, or when another storm's strong contact with the county, from first to 72 hours after last, does. Strong contact means the 34-knot footprint covers part of the county or the center passes within 100 km while the storm has at least 34 knots, so a weak remnant low passing nearby does not exclude a row. `overlapping_storms` names them.
+- The background peak is what the county's ordinary outages reach over a period as long as the window. Each of the 28 days before issue gives a daily maximum; treating them as independent draws, the median of the largest of D draws is the 0.5^(1/D) quantile of the daily maxima, where D is the window length in days. Days skip time inside other storms' outcome windows and exposure periods, and the storm's own exposure before issue. Another storm's period runs from its first contact to 72 hours after its last, or to 14 days after when a hurricane's 34-knot footprint covered the county, since restoration can outlast three days. At least 7 days with half their slots clean are required. A longer window therefore subtracts a higher background, so the excess does not grow with window length on quiet days. The target `peak_excess_customers_out` is the window's peak minus the background peak, floored at zero. The 7-day median is kept as `baseline_median_customers_out` for reference.
+- The landfall audit uses the first HURDAT2 landfall position within 15 km of a contiguous U.S. county. The tolerance allows for rounded coordinates and generalized boundaries. Keep offshore storms with forecast exposure. Flag decisions at or after a nearby landfall. [NHC HURDAT2](https://www.nhc.noaa.gov/data/#hurdat)
 
 ## Regularized regression
 
-Ridge, Lasso, and Elastic Net predict peak customer counts on the original scale. All three use the same predictors and eligible rows. The fit excludes decisions flagged at or after landfall, overlapping county–storm outcome windows, missing targets or population, and rows with under 75% of quarter-hour intervals observed. This threshold makes results conditional on reporting coverage.
+Ridge, Lasso, and Elastic Net predict the fraction of customers out: the excess peak divided by customers served, capped at one. Forecasts in customers multiply the predicted fraction by the county's customers served. All three use the same predictors and eligible rows.
 
-Storms from 2015–2020 are used for fitting and 2021–2022 for penalty selection by storm-balanced RMSE. Each final model is refit on 2015–2022 and evaluated on 2023–2025. Each storm gets equal total weight within a split. A constant forecast using the fitted storm-weighted mean is the comparison. Negative fitted values are clipped to zero.
+The fit excludes, in this order:
+- decisions flagged at or after landfall
+- windows overlapping another storm for the county
+- untracked counties
+- feed gaps
+- outcomes made unknown otherwise
+- counties without 7 clean background days
+- counties without a positive count of customers served
+
+Storms from 2015–2020 are used for fitting, and 2021–2022 for penalty selection by storm-balanced RMSE in customers out, the scale of the reported errors and of crew demand. The fraction-scale RMSE of every candidate is recorded alongside. Each final model is refit on 2015–2022 and evaluated on 2023–2025. Each storm gets equal total weight within a split. The comparison is a constant fraction, the fitted storm-weighted mean, times each county's customers served. Predicted fractions are clipped to [0, 1]. Errors are reported in customers and, under `fraction`, as fractions. `capped_fraction_rows` counts rows whose excess exceeds customers served.
 
 ## Lecture 10 neighbor weights
 
-kNN, CART, and random forest use the same features, eligibility rules, and chronological splits as regularized regression. kNN uses Euclidean distance with feature scales fitted on the fitting rows. CART and random forest fit unweighted squared-error splits. A matching row gets equal weight within a neighborhood or leaf. Forest weights average the normalized leaf weights across 300 bootstrap trees, routing the full fitting set through each tree. The point forecast is the weighted average of observed outcomes. [Bertsimas and Kallus, §2.5](https://optimization-online.org/wp-content/uploads/2015/02/4773.pdf)
+kNN, CART, and random forest use the same features, eligibility rules, and chronological splits as regularized regression. kNN uses Euclidean distance with feature scales fitted on the fitting rows. CART and random forest fit unweighted squared-error splits on the fraction of customers out. A matching row gets equal weight within a neighborhood or leaf. Forest weights average the normalized leaf weights across 300 bootstrap trees, routing the full fitting set through each tree. [Bertsimas and Kallus, §2.5](https://optimization-online.org/wp-content/uploads/2015/02/4773.pdf)
 
-Hyperparameters are selected by storm-balanced validation RMSE. The weights define a separate empirical outage distribution for each query county–storm. Effective scenario count is calculated as the reciprocal of the sum of squared weights.
+Each scenario is a neighbor's fraction of customers out times the query county's customers served. The point forecast is the weighted average of those scenarios. Hyperparameters are selected by storm-balanced validation RMSE in customers out. Effective scenario count is the reciprocal of the sum of squared weights.
+
+## Crew allocation
+
+The allocation backtest solves each storm's expected shortage and idle loss under the 25-crew fleet. The default solver is exact for this separable problem: it fills each county's most negative expected-loss slopes first, and segments with equal slopes share the remaining fleet in proportion to their lengths, so tied counties are treated alike regardless of roster order. `--solver julia` solves the same LPs with JuMP and Gurobi and may return a different optimal plan on tied problems.
+
+The coefficient of prescriptiveness P is measured against the covariate-free policy of Bertsimas and Kallus: every county receives the same pooled, storm-balanced distribution of excess demand in crews. A size-only policy, which scales the pooled distribution of fractions out by each county's customers served, appears as a policy of its own, so its P shows what county size alone is worth and the forecast models' P above it shows what the forecasts add. Both SPO+ experiments use the same two benchmarks. The grid SPO+ model starts exactly at the covariate-free policy, so it scores P = 0 before training. The continuous models start from the same cost profile, but their oracle can split tied crews differently from the proportional benchmark, so their starting P is close to zero but not exact.
 
 ## Outputs
 
-- `results/county_storm.csv` contains one row per qualifying county and storm, including forecast features and outcome diagnostics.
+- `results/roster.csv` lists each storm's decision and roster counties; the extractor reads it.
+- `results/county_storm.csv` has one row per qualifying county and storm. It includes forecast features, outcome-window bounds and rules, overlapping storms, the tracking flags, feed-gap reason, background peak, peak, excess peak, and outcome diagnostics.
 - `results/storm_screen.csv` records which archived storms triggered and why other storms did not.
-- `results/regression_predictions.csv` contains validation and test predictions for each model and the constant forecast.
+- `results/regression_predictions.csv` contains validation and test predictions for each model and the constant fraction, as fractions and as excess customers out.
 - `results/regression_metrics.json` contains eligibility counts, tuning results, fitted equations, and errors by model and storm.
 - `results/neighbor_predictions.csv` contains the neighbor-weighted point forecasts on validation and test.
-- `results/neighbor_weights.csv` contains nonzero weights and historical outage outcomes keyed by split, model, query county–storm, and scenario county–storm.
+- `results/neighbor_weights.csv` contains nonzero weights, each scenario's fraction, and its outcome rescaled to the query county, keyed by split, model, query county–storm, and scenario county–storm.
 - `results/neighbor_metrics.json` contains tuning results, errors by model and storm, and effective scenario counts.
+
+## Tests
+
+```bash
+PYTHONPATH=. uv run --python 3.13 --with-requirements storm_join/requirements.txt --with scipy --with pytest python -m pytest tests -q
+```
+
+The SPO+ smoke tests also need `--with torch==2.9.1 --with pyepo==1.0.2 --with numba`.

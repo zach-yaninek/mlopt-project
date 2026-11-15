@@ -9,7 +9,6 @@ import argparse
 import json
 from contextlib import ExitStack
 from dataclasses import dataclass
-from importlib.metadata import version
 from pathlib import Path
 
 import numpy as np
@@ -20,9 +19,9 @@ from .allocation_backtest import (
     forecast_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
 )
 from .neighbor_prediction import write_csv
-from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, features_for, load_splits, modeling_arrays, storm_weights
+from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, storm_weights
 from .spo_continuous_oracle import ContinuousCrewOracle
-from .spo_plus import fit_scaler, loss_groups
+from .spo_plus import fit_scaler, loss_groups, recorded_environment
 
 
 METHODS = ("mse", "spo_plus")
@@ -35,13 +34,13 @@ SEED = 0
 
 def fitting_knots(eligible):
     """Place a knot at each fitting demand within the feasible crew range."""
-    demand = np.array([int(row["peak_customers_out"]) for row in eligible]) / CUSTOMERS_PER_CREW
+    demand = np.array([int(row[TARGET]) for row in eligible]) / CUSTOMERS_PER_CREW
     return np.unique(np.r_[0.0, np.minimum(demand, FLEET_BUDGET), FLEET_BUDGET])
 
 
 def target_costs(rosters, eligible, knots):
     """Encode normalized loss changes, with zero score contributions for missing outcomes."""
-    observed = {(row["storm_id"], row["fips_code"]): int(row["peak_customers_out"]) for row in eligible}
+    observed = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible}
     targets = []
     for storm, rows in rosters.items():
         peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in rows])
@@ -97,6 +96,7 @@ class FittingBlock(ForecastBlock):
     costs: list
     solutions: list
     objectives: list
+    labeled: np.ndarray
 
     @classmethod
     def from_rosters(cls, rosters, eligible, knots, oracles, stack):
@@ -104,6 +104,8 @@ class FittingBlock(ForecastBlock):
         active_storms = {row["storm_id"] for row in eligible}
         fit_rosters = {storm: rows for storm, rows in rosters.items() if storm in active_storms}
         block = ForecastBlock.build(fit_rosters, knots, oracles, stack)
+        keys = {(row["storm_id"], row["fips_code"]) for row in eligible}
+        labeled = np.array([(storm, row["fips_code"]) in keys for storm, rows in fit_rosters.items() for row in rows])
         costs = target_costs(fit_rosters, eligible, knots)
         solutions, objectives = [], []
         for cost in costs:
@@ -112,7 +114,7 @@ class FittingBlock(ForecastBlock):
             solution, objective = oracle.solve()
             solutions.append(solution)
             objectives.append(objective)
-        return cls(**vars(block), costs=costs, solutions=solutions, objectives=objectives)
+        return cls(**vars(block), costs=costs, solutions=solutions, objectives=objectives, labeled=labeled)
 
 
 def predict_cost(model, features):
@@ -131,13 +133,14 @@ def train_model(method, fitting, scaler, parameters, checkpoints, validation=Non
     """Optimize one training objective and retain each scored checkpoint."""
     features = torch.as_tensor(scaler.transform(fitting.features), dtype=torch.float32)
     targets = torch.as_tensor(np.vstack(fitting.costs), dtype=torch.float32)
-    weights = torch.as_tensor(storm_weights([
-        storm for storm, rows in fitting.rosters.items() for _ in rows
-    ]), dtype=torch.float32)
+    storms = [storm for storm, rows in fitting.rosters.items() for _ in rows]
+    weights = torch.as_tensor(storm_weights(storms), dtype=torch.float32)
+    # Start from the covariate-free profile: the storm-balanced mean over labeled rows only.
+    labeled_weights = torch.as_tensor(storm_weights(np.asarray(storms)[fitting.labeled].tolist()), dtype=torch.float32)
     model = torch.nn.Linear(features.shape[1], targets.shape[1] - 1)
     with torch.no_grad():
         model.weight.zero_()
-        model.bias.copy_(weights @ targets[:, 1:])
+        model.bias.copy_(labeled_weights @ targets[torch.as_tensor(fitting.labeled), 1:])
     optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
 
     if method == "mse":
@@ -154,19 +157,27 @@ def train_model(method, fitting, scaler, parameters, checkpoints, validation=Non
     else:
         raise ValueError(f"Unknown training loss {method}")
 
+    def objective_terms():
+        training_loss = loss_for(predict_cost(model, features))
+        return training_loss, training_loss + parameters["l2"] * model.weight.square().mean() / 2
+
+    def record(steps, training_loss, objective):
+        history.append({"model": method, **parameters, "steps": steps,
+                        "training_loss": float(training_loss.detach()),
+                        "regularized_objective": float(objective.detach())})
+
     history, candidates = [], []
     for epoch in range(1, max(checkpoints) + 1):
         optimizer.zero_grad()
-        training_loss = loss_for(predict_cost(model, features))
-        objective = training_loss + parameters["l2"] * model.weight.square().mean() / 2
+        training_loss, objective = objective_terms()
         if not torch.isfinite(objective):
             raise ValueError(f"Non-finite {method} training objective")
+        record(epoch - 1, training_loss, objective)  # the model these losses describe has taken epoch - 1 steps
         objective.backward()
         optimizer.step()
-        history.append({
-            "model": method, **parameters, "epoch": epoch,
-            "training_loss": float(training_loss.detach()), "regularized_objective": float(objective.detach()),
-        })
+        if epoch == max(checkpoints):
+            with torch.no_grad():
+                record(epoch, *objective_terms())
         if validation is not None and epoch in checkpoints:
             query, eligible = validation
             plan = dispatch(model, scaler, query)
@@ -192,7 +203,7 @@ def compare(input_path):
     torch.set_num_threads(1)
     eligible, audit, _ = load_splits(input_path)
     rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
-    (_, train_targets, train_weights), _ = forecast_design(eligible["train"], rosters["validation"])
+    (_, _, train_prior, train_crews), _ = forecast_design(eligible["train"], rosters["validation"])
     train_knots = fitting_knots(eligible["train"])
     grid_rows, history, selected, validation_plans = [], [], {}, {}
     with ExitStack() as stack:
@@ -217,10 +228,10 @@ def compare(input_path):
             validation_plans[method] = plan
             grid_rows.extend({**row, "selected": row is chosen} for row, _ in candidates)
         validation = evaluate(query, eligible["validation"], validation_plans,
-                              unconditional_dispatch(train_targets, train_weights, query.rosters))
+                              unconditional_dispatch(train_crews, train_prior, query.rosters))
 
     refit_labels = eligible["train"] + eligible["validation"]
-    (_, refit_targets, refit_weights), _ = forecast_design(refit_labels, rosters["test"])
+    (_, _, refit_prior, refit_crews), _ = forecast_design(refit_labels, rosters["test"])
     refit_knots = fitting_knots(refit_labels)
     refit_rosters = {**rosters["train"], **rosters["validation"]}
     estimates, test_plans = {}, {}
@@ -239,14 +250,14 @@ def compare(input_path):
             estimates[method] = {"coefficients": model.weight.detach().numpy().tolist(),
                                  "intercepts": model.bias.detach().numpy().tolist()}
         test = evaluate(query, eligible["test"], test_plans,
-                        unconditional_dispatch(refit_targets, refit_weights, query.rosters))
+                        unconditional_dispatch(refit_crews, refit_prior, query.rosters))
 
     evaluations = {"validation": validation, "test": test}
     report = {
         "assumptions": {"fleet_budget": FLEET_BUDGET, "shortage_cost": SHORTAGE_COST,
                         "idle_cost": IDLE_COST, "customers_per_crew": CUSTOMERS_PER_CREW, "cost_scale": COST_SCALE},
         "splits": audit,
-        "versions": {name: version(name) for name in ("torch", "pyepo", "numpy", "gurobipy")},
+        "environment": recorded_environment(("torch", "pyepo", "numpy", "numba", "scipy", "gurobipy")),
         "seed": SEED,
         "fitting_knots": {"train": train_knots.tolist(), "refit": refit_knots.tolist()},
         "benchmarks": {split: {"unconditional_loss": float(means[-1]), "oracle_loss": oracle}

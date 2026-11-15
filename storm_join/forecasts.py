@@ -38,8 +38,19 @@ class WindRadii:
 
 
 @dataclass(frozen=True, slots=True)
+class TrackPoint:
+    """One official forecast position and maximum sustained wind."""
+
+    valid_utc: datetime
+    tau_hours: int
+    longitude: float
+    latitude: float
+    max_wind_kt: int
+
+
+@dataclass(frozen=True, slots=True)
 class Forecast:
-    """One regularly issued advisory and its positive-area wind radii."""
+    """One regularly issued advisory, its positive-area wind radii, and its track."""
 
     storm_id: str
     cycle_utc: datetime
@@ -47,6 +58,7 @@ class Forecast:
     technique: str
     initial_radii: tuple[WindRadii, ...]
     snapshots: tuple[WindRadii, ...]
+    track: tuple[TrackPoint, ...] = ()
 
 
 def _coordinate(field: bytes) -> float:
@@ -73,7 +85,10 @@ def read_forecasts(path: Path) -> list[Forecast]:
     TAU=3 is the initial state at public issuance. TAU>=12 are forecast
     snapshots, up to the horizon published for each threshold and season.
     Irregular cycles without a regular TAU=3 record are excluded. Zero-radius
-    entries do not generate footprints.
+    entries do not generate footprints. The track keeps every official
+    position and intensity from TAU=3 onward, including hours beyond the
+    wind-radii horizons, because NHC published 120-hour track forecasts in
+    every season.
     """
     storm_id = path.name[1:9].upper()
     horizons = _public_wind_horizons(int(storm_id[4:]))
@@ -109,6 +124,21 @@ def read_forecasts(path: Path) -> list[Forecast]:
         if cycle.hour % 6:
             raise ValueError(f"Non-synoptic official cycle in {path}: {cycle}")
 
+        positions = {}
+        for (tau, _), row in deck.items():
+            if positions.setdefault(tau, row[:3]) != row[:3]:
+                raise ValueError(f"Inconsistent {technique!r} position or intensity at TAU {tau} in {path}")
+        track = tuple(
+            TrackPoint(
+                valid_utc=cycle + timedelta(hours=tau),
+                tau_hours=tau,
+                longitude=_coordinate(position[1]),
+                latitude=_coordinate(position[0]),
+                max_wind_kt=int(position[2]),
+            )
+            for tau, position in sorted(positions.items())
+        )
+
         initial_radii = []
         snapshots = []
         for (tau, threshold), row in sorted(deck.items()):
@@ -138,6 +168,7 @@ def read_forecasts(path: Path) -> list[Forecast]:
             technique=technique.decode(),
             initial_radii=tuple(initial_radii),
             snapshots=tuple(snapshots),
+            track=track,
         ))
     return forecasts
 
