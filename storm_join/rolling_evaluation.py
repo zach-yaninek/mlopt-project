@@ -27,17 +27,23 @@ Policies:
   when it exceeds the fleet;
 - knn, tree, rf: expected-loss allocation over Lecture 10 neighbor weights;
 - storm_scenarios: expected-loss allocation over joint scenarios built from
-  whole historical storms;
+  every earlier storm, weighted by how closely its counties match;
 - cvar_80, cvar_90, cvar_95: the minimum-CVaR allocation of the storm's total
   loss over the same joint scenarios;
 - robust: the Bertsimas-Sim budgeted robust allocation around each county's
   scenario mean and 90th percentile;
 - oracle: perfect foresight on scored counties.
+When the fleet is scarce, the risk programs have many optimal plans; a risk
+plan is replaced by the expected-loss plan whenever that plan is optimal for
+the risk objective too, so ties never depend on roster order or solver pivots.
 The primary setting also traces the mean-CVaR frontier at the 90% level and
 solves integer-crew versions with their runtimes.
 
 P is (U - L) / (U - O) for mean storm losses L, U (unconditional), and O
-(oracle). Intervals resample whole test storms, paired across policies.
+(oracle). The tail metric is the mean loss of the costliest 20% of test
+storms, also computed for regret L - O, since much of a scarce fleet's tail
+loss is shortage no plan can avoid. Intervals resample whole test storms,
+paired across policies.
 """
 
 import argparse
@@ -66,7 +72,8 @@ from .risk_allocation import (
 
 
 TEST_SEASONS = range(2018, 2026)
-SCENARIO_STORMS = (5, 10, 20, None)
+SCENARIO_BANDWIDTHS = (None, 2.0, 1.0, 0.5)
+RISK_TIE_TOLERANCE = 1e-7
 ROBUST_GAMMAS = (1, 2, 4, 8)
 CVAR_LEVELS = {"cvar_80": 0.8, "cvar_90": 0.9, "cvar_95": 0.95}
 FRONTIER_LEVEL = 0.9
@@ -201,11 +208,12 @@ class Season:
             self._weights[key] = fit_weights(name, parameters, self.views, self.block.fit_fraction)
         return self._weights[key]
 
-    def scenarios(self, index, rows, storms, customers_per_crew):
-        key = (index, storms)
+    def scenarios(self, index, rows, bandwidth, customers_per_crew):
+        key = (index, bandwidth)
         if key not in self._scenarios:
             self._scenarios[key] = storm_scenarios(self.block.fit_storms, self.block.fit_x, self.block.fit_fraction,
-                                                   self.block.query_x[rows], self.block.customers[rows], storms)
+                                                   self.block.query_x[rows], self.block.customers[rows],
+                                                   bandwidth=bandwidth)
         scenarios = self._scenarios[key]
         return replace(scenarios, demand=scenarios.demand * (CUSTOMERS_PER_CREW / customers_per_crew))
 
@@ -230,27 +238,40 @@ class Season:
         return expected_loss_plan(self.block, scenario_distributions(
             self.block.fit_fraction, weights, self.scaled_customers(setting)), budgets, setting)
 
-    def scenario_plan(self, storms, setting, budgets):
-        return per_storm(self.block, budgets, lambda index, rows, budget: expected_loss_dispatch(
-            list(self.scenarios(index, rows, storms, setting.customers_per_crew).marginals()), budget=budget,
-            shortage=setting.shortage, idle=setting.idle))
+    def scenario_storm_plan(self, index, rows, bandwidth, setting, budget):
+        return expected_loss_dispatch(
+            list(self.scenarios(index, rows, bandwidth, setting.customers_per_crew).marginals()), budget=budget,
+            shortage=setting.shortage, idle=setting.idle)
 
-    def cvar_plan(self, alpha, risk_weight, setting, budgets, integer=False, timings=None):
+    def scenario_plan(self, bandwidth, setting, budgets):
+        return per_storm(self.block, budgets, lambda index, rows, budget: self.scenario_storm_plan(
+            index, rows, bandwidth, setting, budget))
+
+    def cvar_plan(self, alpha, risk_weight, setting, budgets, integer=False, timings=None, ties=None):
         def solve(index, rows, budget):
-            scenarios = self.scenarios(index, rows, self.choices["storms"], setting.customers_per_crew)
+            scenarios = self.scenarios(index, rows, self.choices["bandwidth"], setting.customers_per_crew)
             result = mean_cvar_allocation(scenarios.demand, scenarios.probabilities, budget, alpha, risk_weight,
                                           setting.shortage, setting.idle, integer=integer)
             if timings is not None:
                 timings.append(result.seconds)
-            return result.crews
+            if integer:
+                return result.crews
+            reference = self.scenario_storm_plan(index, rows, self.choices["bandwidth"], setting, budget)
+            losses = scenario_losses(reference, scenarios.demand, setting.shortage, setting.idle)
+            value = ((1 - risk_weight) * float(scenarios.probabilities @ losses)
+                     + risk_weight * cvar(losses, scenarios.probabilities, alpha))
+            return tie_broken(result, reference, value, ties)
         return per_storm(self.block, budgets, solve)
 
-    def robust_plan(self, gamma, setting, budgets):
+    def robust_plan(self, gamma, setting, budgets, ties=None):
         def solve(index, rows, budget):
-            scenarios = self.scenarios(index, rows, self.choices["storms"], setting.customers_per_crew)
+            scenarios = self.scenarios(index, rows, self.choices["bandwidth"], setting.customers_per_crew)
             mean = scenarios.mean()
             deviation = np.maximum(scenarios.quantile(0.9) - mean, 0)
-            return budgeted_robust_allocation(mean, deviation, budget, gamma, setting.shortage, setting.idle).crews
+            result = budgeted_robust_allocation(mean, deviation, budget, gamma, setting.shortage, setting.idle)
+            reference = self.scenario_storm_plan(index, rows, self.choices["bandwidth"], setting, budget)
+            value = robust_worst_case(reference, mean, deviation, gamma, setting.shortage, setting.idle)
+            return tie_broken(result, reference, value, ties)
         return per_storm(self.block, budgets, solve)
 
     def plans(self, setting):
@@ -273,11 +294,40 @@ class Season:
         }
         for name in GRIDS:
             plans[name] = self.neighbor_plan(name, self.choices[name], setting, budgets)
-        plans["storm_scenarios"] = self.scenario_plan(self.choices["storms"], setting, budgets)
+        plans["storm_scenarios"] = self.scenario_plan(self.choices["bandwidth"], setting, budgets)
+        self.ties = {}
         for name, alpha in CVAR_LEVELS.items():
-            plans[name] = self.cvar_plan(alpha, 1.0, setting, budgets)
-        plans["robust"] = self.robust_plan(self.choices["gamma"], setting, budgets)
+            self.ties[name] = []
+            plans[name] = self.cvar_plan(alpha, 1.0, setting, budgets, ties=self.ties[name])
+        self.ties["robust"] = []
+        plans["robust"] = self.robust_plan(self.choices["gamma"], setting, budgets, ties=self.ties["robust"])
         return budgets, plans
+
+
+def tie_broken(result, reference, reference_value, ties=None):
+    """Use the expected-loss plan when it is as good as the risk plan under the risk objective.
+
+    Scarce fleets leave the risk programs with many optimal plans; the solver
+    would return an arbitrary vertex, while the expected-loss plan splits ties
+    proportionally and ignores roster order.
+    """
+    tied = reference_value <= result.objective + RISK_TIE_TOLERANCE * max(1.0, abs(result.objective))
+    if ties is not None:
+        ties.append(bool(tied))
+    return reference if tied else result.crews
+
+
+def robust_worst_case(crews, nominal, deviation, gamma, shortage, idle):
+    """Worst-case loss of a plan when at most ``gamma`` counties reach their upper deviation."""
+    base = shortage * np.maximum(nominal - crews, 0) + idle * np.maximum(crews - nominal, 0)
+    high = nominal + deviation
+    gains = np.sort(np.maximum(shortage * np.maximum(high - crews, 0) + idle * np.maximum(crews - high, 0) - base, 0))
+    gains = gains[::-1]
+    whole = int(np.floor(gamma))
+    value = float(base.sum() + gains[:whole].sum())
+    if whole < len(gains):
+        value += (gamma - whole) * float(gains[whole])
+    return value
 
 
 def select(selection_block, validation_rows):
@@ -294,10 +344,11 @@ def select(selection_block, validation_rows):
         scores = [(loss(season.neighbor_plan(name, parameters, PRIMARY, budgets)), position)
                   for position, parameters in enumerate(candidates)]
         choices[name] = candidates[min(scores)[1]]
-    scores = [(loss(season.scenario_plan(storms, PRIMARY, budgets)), position)
-              for position, storms in enumerate(SCENARIO_STORMS)]
-    choices["storms"] = SCENARIO_STORMS[min(scores)[1]]
-    season.choices["storms"] = choices["storms"]
+    # Ties go to the earlier, smoother bandwidth; None weights every storm equally.
+    scores = [(loss(season.scenario_plan(bandwidth, PRIMARY, budgets)), position)
+              for position, bandwidth in enumerate(SCENARIO_BANDWIDTHS)]
+    choices["bandwidth"] = SCENARIO_BANDWIDTHS[min(scores)[1]]
+    season.choices["bandwidth"] = choices["bandwidth"]
     scores = [(loss(season.robust_plan(gamma, PRIMARY, budgets)), position)
               for position, gamma in enumerate(ROBUST_GAMMAS)]
     choices["gamma"] = ROBUST_GAMMAS[min(scores)[1]]
@@ -323,9 +374,11 @@ def bootstrap_summary(results, policies, rng):
         prescriptiveness = (means[anchor] - means) / gap if gap > 1e-9 else np.full(len(policies), np.nan)
         weights = np.full(len(sample_losses), 1 / len(sample_losses))
         tails = np.array([cvar(sample_losses[:, column], weights, TAIL_LEVEL) for column in range(len(policies))])
-        return means, prescriptiveness, tails
+        regret = sample_losses - sample_oracle[:, None]
+        regret_tails = np.array([cvar(regret[:, column], weights, TAIL_LEVEL) for column in range(len(policies))])
+        return means, prescriptiveness, tails, regret_tails
 
-    means, prescriptiveness, tails = statistics(losses, oracle)
+    means, prescriptiveness, tails, regret_tails = statistics(losses, oracle)
     draws = rng.integers(0, len(scored), size=(BOOTSTRAP_DRAWS, len(scored)))
     sampled = [statistics(losses[draw], oracle[draw]) for draw in draws]
     summary = {}
@@ -334,15 +387,20 @@ def bootstrap_summary(results, policies, rng):
             values = np.array([sample[position][column] for sample in sampled])
             values = values[np.isfinite(values)]
             return [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))] if len(values) else None
-        differences = np.array([sample[0][column] - sample[0][anchor] for sample in sampled])
+        def paired(position):
+            values = np.array([sample[position][column] - sample[position][anchor] for sample in sampled])
+            return [float(np.percentile(values, 2.5)), float(np.percentile(values, 97.5))]
+
         summary[name] = {
             "mean_storm_loss": float(means[column]),
             "prescriptiveness": None if np.isnan(prescriptiveness[column]) else float(prescriptiveness[column]),
             "prescriptiveness_95ci": interval(1),
+            "loss_minus_unconditional_95ci": paired(0),
             "tail_loss_cvar80": float(tails[column]),
             "tail_loss_cvar80_95ci": interval(2),
-            "loss_minus_unconditional_95ci": [float(np.percentile(differences, 2.5)),
-                                              float(np.percentile(differences, 97.5))],
+            "tail_minus_unconditional_95ci": paired(2),
+            "tail_regret_cvar80": float(regret_tails[column]),
+            "tail_regret_minus_unconditional_95ci": paired(3),
         }
     fleets = np.array([result["fleet"] for result in scored])
     demand = np.array([result["realized_demand"] for result in scored])
@@ -365,13 +423,19 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
         rows = list(csv.DictReader(stream))
     eligible = [row for row in rows if exclusion_reason(row) is None]
     settings = all_settings()
-    storm_rows, county_rows, frontier_rows, integer_rows, selections = [], [], [], [], {}
+    storm_rows, county_rows, frontier_rows, integer_rows, selections, skipped = [], [], [], [], {}, {}
+    ties = {setting.name: {name: [] for name in (*CVAR_LEVELS, "robust")} for setting in settings}
     for season_year in seasons:
         validation_rows = [row for row in eligible if int(row["season"]) == season_year - 1]
         selection_fit = [row for row in eligible if int(row["season"]) < season_year - 1]
         final_fit = [row for row in eligible if int(row["season"]) < season_year]
         test_rosters = forecast_rosters(input_path, [season_year])
-        if not test_rosters or not validation_rows or not selection_fit:
+        reason = ("no storm triggered" if not test_rosters else
+                  f"no scored rows in {season_year - 1} to choose settings" if not validation_rows else
+                  f"no scored rows before {season_year - 1}" if not selection_fit else None)
+        if reason:
+            skipped[season_year] = {"reason": reason, "storms": sorted(test_rosters)}
+            print(f"{season_year}: skipped, {reason}", flush=True)
             continue
         selection_block = Block.build(selection_fit, forecast_rosters(input_path, [season_year - 1]), validation_rows)
         choices = select(selection_block, validation_rows)
@@ -380,10 +444,13 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
                             [row for row in eligible if int(row["season"]) == season_year])
         season = Season(block, choices=choices)
         print(f"{season_year}: {len(test_rosters)} storms, {len(block.rows)} counties, choices {choices}", flush=True)
+        diagnostics = scenario_diagnostics(season)
         for setting in settings:
             budgets, plans = season.plans(setting)
-            for result in storm_losses(block, setting, budgets, plans):
-                storm_rows.append({"setting": setting.name, **result})
+            for name, values in season.ties.items():
+                ties[setting.name][name] += values
+            for result, diagnostic in zip(storm_losses(block, setting, budgets, plans), diagnostics, strict=True):
+                storm_rows.append({"setting": setting.name, **result, **diagnostic})
             if setting is PRIMARY:
                 for index, row in enumerate(block.rows):
                     county_rows.append({
@@ -403,6 +470,11 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
         "protocol": __doc__.split("\n\n", 1)[1].strip(),
         "test_seasons": sorted(selections), "settings": [vars(setting) for setting in settings],
         "selections": {str(year): {key: value for key, value in choice.items()} for year, choice in selections.items()},
+        "skipped_seasons": {str(year): value for year, value in skipped.items()},
+        "risk_plans_tied_with_expected_loss": {
+            name: {policy: float(np.mean(values)) if values else None for policy, values in by_policy.items()}
+            for name, by_policy in ties.items()
+        },
         "settings_results": {
             setting.name: bootstrap_summary([row for row in storm_rows if row["setting"] == setting.name],
                                             list(POLICIES), rng)
@@ -423,21 +495,40 @@ def run(input_path, output_dir, seasons=TEST_SEASONS):
     return summary
 
 
+def scenario_diagnostics(season):
+    """How many storms effectively carry each test storm's joint scenarios, and the heaviest one's weight."""
+    diagnostics = []
+    for index, rows in enumerate(storm_slices(season.block.sizes)):
+        scenarios = season.scenarios(index, rows, season.choices["bandwidth"], CUSTOMERS_PER_CREW)
+        diagnostics.append({"effective_scenarios": scenarios.effective_scenarios(),
+                            "largest_scenario_probability": float(scenarios.probabilities.max())})
+    return diagnostics
+
+
 def frontier(season, budgets):
-    """Realized and predicted mean and CVaR of each test storm as the CVaR weight rises."""
+    """Planned, predicted, and realized mean and CVaR of each test storm as the CVaR weight rises.
+
+    Planned values cover the whole roster, as the program does. Predicted values
+    cover the scored counties only, so they pair with the realized loss.
+    """
     rows = []
     block = season.block
     for weight in RISK_WEIGHTS:
         plan = season.cvar_plan(FRONTIER_LEVEL, weight, PRIMARY, budgets)
         for result, (index, rows_slice) in zip(storm_losses(block, PRIMARY, budgets, {"plan": plan}),
                                                enumerate(storm_slices(block.sizes))):
-            scenarios = season.scenarios(index, rows_slice, season.choices["storms"], PRIMARY.customers_per_crew)
-            predicted = scenario_losses(plan[rows_slice], scenarios.demand, PRIMARY.shortage, PRIMARY.idle)
+            scenarios = season.scenarios(index, rows_slice, season.choices["bandwidth"], PRIMARY.customers_per_crew)
+            planned = scenario_losses(plan[rows_slice], scenarios.demand, PRIMARY.shortage, PRIMARY.idle)
+            scored = np.isfinite(block.observed[rows_slice])
+            predicted = (scenario_losses(plan[rows_slice][scored], scenarios.demand[:, scored], PRIMARY.shortage,
+                                         PRIMARY.idle) if scored.any() else np.zeros(len(scenarios.probabilities)))
             rows.append({
                 "storm_id": result["storm_id"], "season": result["season"], "risk_weight": weight,
                 "scored_counties": result["scored_counties"], "realized_loss": result["plan_loss"],
-                "predicted_mean_loss": float(scenarios.probabilities @ predicted),
-                "predicted_cvar90_loss": float(cvar(predicted, scenarios.probabilities, FRONTIER_LEVEL)),
+                "planned_mean_loss": float(scenarios.probabilities @ planned),
+                "planned_cvar90_loss": float(cvar(planned, scenarios.probabilities, FRONTIER_LEVEL)),
+                "predicted_scored_mean_loss": float(scenarios.probabilities @ predicted),
+                "predicted_scored_cvar90_loss": float(cvar(predicted, scenarios.probabilities, FRONTIER_LEVEL)),
             })
     return rows
 
@@ -452,8 +543,9 @@ def frontier_summary(rows):
         realized = np.array([row["realized_loss"] for row in scored])
         summary.append({
             "risk_weight": weight,
-            "mean_predicted_loss": float(np.mean([row["predicted_mean_loss"] for row in scored])),
-            "mean_predicted_cvar90": float(np.mean([row["predicted_cvar90_loss"] for row in scored])),
+            "mean_predicted_loss": float(np.mean([row["planned_mean_loss"] for row in scored])),
+            "mean_predicted_cvar90": float(np.mean([row["planned_cvar90_loss"] for row in scored])),
+            "mean_predicted_scored_loss": float(np.mean([row["predicted_scored_mean_loss"] for row in scored])),
             "mean_realized_loss": float(realized.mean()),
             "realized_tail_cvar80": float(cvar(realized, np.full(len(realized), 1 / len(realized)), TAIL_LEVEL)),
         })
@@ -461,35 +553,46 @@ def frontier_summary(rows):
 
 
 def integer_versions(season, budgets, plans):
-    """Whole-crew expected-loss and CVaR plans next to their continuous counterparts, with solver times."""
+    """Whole-crew expected-loss and CVaR plans against continuous plans with the same whole fleet.
+
+    Whole-crew programs get floor(fleet) crews, so they are compared with
+    continuous plans solved at that fleet; the cost of rounding the fleet down
+    is reported separately against the continuous plans at the full fleet.
+    """
     block = season.block
-    integer_expected = per_storm(block, np.floor(budgets), lambda index, rows, budget: integer_expected_loss_allocation(
-        list(season.scenarios(index, rows, season.choices["storms"], PRIMARY.customers_per_crew).marginals()),
+    whole = np.floor(budgets)
+    bandwidth = season.choices["bandwidth"]
+    integer_expected = per_storm(block, whole, lambda index, rows, budget: integer_expected_loss_allocation(
+        list(season.scenarios(index, rows, bandwidth, PRIMARY.customers_per_crew).marginals()),
         budget, PRIMARY.shortage, PRIMARY.idle))
     continuous_times, integer_times = [], []
-    season.cvar_plan(0.9, 1.0, PRIMARY, budgets, timings=continuous_times)
-    integer_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, budgets, integer=True, timings=integer_times)
-    results = storm_losses(block, PRIMARY, budgets, {
-        "storm_scenarios": plans["storm_scenarios"], "integer_storm_scenarios": integer_expected,
-        "cvar_90": plans["cvar_90"], "integer_cvar_90": integer_cvar,
+    continuous_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, whole, timings=continuous_times)
+    integer_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, whole, integer=True, timings=integer_times)
+    results = storm_losses(block, PRIMARY, whole, {
+        "storm_scenarios_full_fleet": plans["storm_scenarios"], "cvar_90_full_fleet": plans["cvar_90"],
+        "storm_scenarios": season.scenario_plan(bandwidth, PRIMARY, whole),
+        "integer_storm_scenarios": integer_expected,
+        "cvar_90": continuous_cvar, "integer_cvar_90": integer_cvar,
     })
     return [{
         "storm_id": result["storm_id"], "season": result["season"], "roster_counties": result["roster_counties"],
-        "scored_counties": result["scored_counties"], "fleet": result["fleet"],
+        "scored_counties": result["scored_counties"], "fleet": float(budgets[index]), "whole_fleet": result["fleet"],
         **{key: result[key] for key in result if key.endswith("_loss") and key != "oracle_loss"},
-        "cvar_90_seconds": continuous, "integer_cvar_90_seconds": whole,
-    } for result, continuous, whole in zip(results, continuous_times, integer_times, strict=True)]
+        "cvar_90_seconds": continuous, "integer_cvar_90_seconds": integer,
+    } for index, (result, continuous, integer) in enumerate(zip(results, continuous_times, integer_times,
+                                                                 strict=True))]
 
 
 def integer_summary(rows):
-    """How much whole crews cost in loss and solver time."""
+    """What rounding the fleet down and whole crews cost in loss, and the solver times."""
     scored = [row for row in rows if row["scored_counties"]]
     if not scored:
         return {}
+    names = ("storm_scenarios_full_fleet", "storm_scenarios", "integer_storm_scenarios",
+             "cvar_90_full_fleet", "cvar_90", "integer_cvar_90")
     return {
         "storms": len(scored),
-        **{f"mean_{name}_loss": float(np.mean([row[f"{name}_loss"] for row in scored]))
-           for name in ("storm_scenarios", "integer_storm_scenarios", "cvar_90", "integer_cvar_90")},
+        **{f"mean_{name}_loss": float(np.mean([row[f"{name}_loss"] for row in scored])) for name in names},
         "median_cvar_90_seconds": float(np.median([row["cvar_90_seconds"] for row in rows])),
         "median_integer_cvar_90_seconds": float(np.median([row["integer_cvar_90_seconds"] for row in rows])),
         "max_integer_cvar_90_seconds": float(np.max([row["integer_cvar_90_seconds"] for row in rows])),

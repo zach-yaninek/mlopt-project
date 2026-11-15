@@ -43,6 +43,22 @@ def test_nearest_storms_are_kept_and_quantities_follow_the_probabilities():
     np.testing.assert_allclose(half.demand, 2 * scenarios.demand)
 
 
+def test_kernel_weights_favor_nearer_storms_and_flatten_with_bandwidth():
+    storms, x, fraction = fitting_history()
+    query_x = np.array([[110.0, 8.0], [70.0, 120.0]])
+    customers = np.array([100_000.0, 50_000.0])
+    sharp = storm_scenarios(storms, x, fraction, query_x, customers, bandwidth=0.5)
+    smooth = storm_scenarios(storms, x, fraction, query_x, customers, bandwidth=4.0)
+    uniform = storm_scenarios(storms, x, fraction, query_x, customers)
+    assert np.isclose(sharp.probabilities.sum(), 1) and np.all(np.diff(sharp.probabilities) <= 1e-12)
+    assert sharp.probabilities[0] > smooth.probabilities[0] > uniform.probabilities[0]
+    assert uniform.effective_scenarios() == pytest.approx(3)
+    assert sharp.effective_scenarios() < smooth.effective_scenarios() < 3
+    np.testing.assert_allclose(sharp.demand, uniform.demand)  # weights change, scenarios do not
+    with pytest.raises(ValueError):
+        storm_scenarios(storms, x, fraction, query_x, customers, bandwidth=0.0)
+
+
 def test_scenario_inputs_are_validated():
     storms, x, fraction = fitting_history()
     with pytest.raises(ValueError):

@@ -18,7 +18,7 @@ def evaluated(county_storm_csv, tmp_path, monkeypatch):
         "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
         "rf": [{"max_depth": 3, "min_samples_leaf": 5, "max_features": 0.8, "n_estimators": 20}],
     })
-    monkeypatch.setattr(rolling_evaluation, "SCENARIO_STORMS", (3, None))
+    monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None, 1.0))
     monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1, 2))
     monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 40)
     summary = rolling_evaluation.run(county_storm_csv, tmp_path, seasons=(2023, 2024))
@@ -42,7 +42,13 @@ def test_every_setting_and_policy_is_scored(evaluated):
         assert result["policies"]["unconditional"]["prescriptiveness"] == pytest.approx(0)
     assert json.loads((output / "rolling_summary.json").read_text())["test_seasons"] == [2023, 2024]
     for season, choices in summary["selections"].items():
-        assert choices["storms"] in (3, None) and choices["gamma"] in (1, 2)
+        assert choices["bandwidth"] in (None, 1.0) and choices["gamma"] in (1, 2)
+    assert summary["skipped_seasons"] == {}
+    tied = summary["risk_plans_tied_with_expected_loss"]["primary"]
+    assert set(tied) == {"cvar_80", "cvar_90", "cvar_95", "robust"}
+    assert all(0 <= share <= 1 for share in tied.values())
+    policy = summary["settings_results"]["primary"]["policies"]["cvar_90"]
+    assert {"tail_minus_unconditional_95ci", "tail_regret_cvar80", "tail_regret_minus_unconditional_95ci"} <= set(policy)
 
 
 def test_losses_respect_the_oracle_and_fleets_are_feasible(evaluated):
@@ -87,3 +93,40 @@ def test_scaled_fleets_follow_the_ridge_forecast(evaluated):
         assert by_setting["fleet_10pct"][key] == pytest.approx(0.4 * fleet)
         assert by_setting["fleet_100pct"][key] == pytest.approx(4 * fleet)
     assert np.all(np.array(list(by_setting["primary"].values())) >= 0)
+
+
+def test_risk_ties_fall_back_to_the_expected_loss_plan():
+    from storm_join.risk_allocation import Allocation
+
+    risky = Allocation(np.array([3.0, 0.0]), 10.0, 0.0, "optimal")
+    reference = np.array([1.5, 1.5])
+    ties = []
+    np.testing.assert_array_equal(rolling_evaluation.tie_broken(risky, reference, 10.0 + 1e-9, ties), reference)
+    np.testing.assert_array_equal(rolling_evaluation.tie_broken(risky, reference, 10.5, ties), risky.crews)
+    assert ties == [True, False]
+
+
+def test_robust_worst_case_matches_enumeration():
+    from itertools import combinations
+
+    rng = np.random.default_rng(4)
+    for _ in range(20):
+        nominal, deviation, crews = rng.uniform(0, 5, 4), rng.uniform(0, 3, 4), rng.uniform(0, 6, 4)
+        for gamma in (0, 1, 2, 4):
+            worst = max(
+                float(np.sum(4 * np.maximum(nominal + deviation * np.isin(np.arange(4), chosen) - crews, 0)
+                             + np.maximum(crews - nominal - deviation * np.isin(np.arange(4), chosen), 0)))
+                for size in range(gamma + 1) for chosen in combinations(range(4), size))
+            assert rolling_evaluation.robust_worst_case(crews, nominal, deviation, gamma, 4.0, 1.0) == pytest.approx(worst)
+
+
+def test_skipped_seasons_are_recorded(county_storm_csv, tmp_path, monkeypatch):
+    monkeypatch.setattr(rolling_evaluation, "GRIDS", {"knn": [{"k": 5}], "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
+                                                      "rf": [{"max_depth": 2, "min_samples_leaf": 5, "max_features": 0.8,
+                                                              "n_estimators": 10}]})
+    monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None,))
+    monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
+    monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 10)
+    summary = rolling_evaluation.run(county_storm_csv, tmp_path, seasons=(2016, 2023, 2030))
+    assert set(summary["skipped_seasons"]) == {"2016", "2030"} and summary["test_seasons"] == [2023]
+    assert summary["skipped_seasons"]["2030"]["reason"] == "no storm triggered"

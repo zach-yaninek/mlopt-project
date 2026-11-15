@@ -7,6 +7,7 @@ eligibility masks the scored loss, and is never a model input.
 
 import argparse
 import contextlib
+import copy
 import io
 import json
 import platform
@@ -162,19 +163,25 @@ def initialize_linear(eligible):
 
 
 def converged(history):
-    """True once the best surrogate of the last PATIENCE steps improves on the earlier best by under 0.1%."""
+    """True once the surrogate has fallen below its start and the last PATIENCE steps improve it by under 0.1%.
+
+    A surrogate still above its starting value is in Adam's early transient,
+    not at convergence, so training continues to the cap.
+    """
     losses = [row["spo_plus_loss"] for row in history]
-    if len(losses) <= PATIENCE:
+    if len(losses) <= PATIENCE or min(losses) >= losses[0]:
         return False
     earlier, recent = min(losses[:-PATIENCE]), min(losses[-PATIENCE:])
-    return recent > earlier - MIN_IMPROVEMENT * abs(earlier)
+    return recent >= earlier - MIN_IMPROVEMENT * max(abs(earlier), 1e-12)
 
 
 def train_linear(block, eligible, parameters, max_epochs=None, query=None, checkpoints=()):
     """Full-batch SPO+ with Adam until the surrogate stops improving, scoring ``checkpoints`` on ``query``.
 
-    Stops after ``max_epochs`` steps at most (MAX_EPOCHS by default). Returns the model, its scaler, the
-    surrogate after every step, the steps taken, and checkpoint scores.
+    Stops after ``max_epochs`` steps at most (MAX_EPOCHS by default) and
+    returns the iterate with the lowest surrogate. Returns the model, its
+    scaler, the surrogate after every step, a record of the steps taken, the
+    best step and what stopped training, and checkpoint scores.
     """
     max_epochs = MAX_EPOCHS if max_epochs is None else max_epochs
     scaler = fit_scaler(block)
@@ -194,8 +201,11 @@ def train_linear(block, eligible, parameters, max_epochs=None, query=None, check
     def record(steps, surrogate, objective):
         history.append({**parameters, "steps": steps, "spo_plus_loss": float(surrogate.detach()),
                         "regularized_objective": float(objective.detach())})
+        if best["loss"] is None or history[-1]["spo_plus_loss"] < best["loss"]:
+            best.update(loss=history[-1]["spo_plus_loss"], steps=steps, state=copy.deepcopy(model.state_dict()))
 
     history, checkpoint_results, steps = [], [], 0
+    best = {"loss": None, "steps": 0, "state": None}
     while steps < max_epochs and not converged(history):
         optimizer.zero_grad()
         surrogate, objective = objective_terms()
@@ -208,9 +218,12 @@ def train_linear(block, eligible, parameters, max_epochs=None, query=None, check
         if query is not None and steps in checkpoints:
             loss, _ = mean_scores(query.score(linear_dispatch(model, scaler, query)))
             checkpoint_results.append({**parameters, "epochs": steps, "mean_realized_storm_loss": float(loss[0])})
+    stopped_by = "rule" if converged(history) else "cap"
     with torch.no_grad():
         record(steps, *objective_terms())
-    return model, scaler, history, steps, checkpoint_results
+    model.load_state_dict(best["state"])
+    training = {"steps_taken": steps, "best_steps": best["steps"], "stopped_by": stopped_by}
+    return model, scaler, history, training, checkpoint_results
 
 
 def least_squares_costs(block):
@@ -333,9 +346,9 @@ def run(input_path, output_dir):
     validation_plans["least_squares"] = least_squares_dispatch(scaler_ls, coefficients, validation)
     selected["least_squares"] = None
     print(f"Training SPO+ with {TRAINING} until the surrogate stops improving", flush=True)
-    model, scaler, history, steps, checkpoints = train_linear(
+    model, scaler, history, training, checkpoints = train_linear(
         train, eligible["train"], TRAINING, query=validation, checkpoints=REPORTED_CHECKPOINTS)
-    selected["spo_plus"] = {**TRAINING, "epochs": steps}
+    selected["spo_plus"] = {**TRAINING, **training}
     validation_plans["spo_plus"] = linear_dispatch(model, scaler, validation)
     validation_scores = validation.score(np.array([validation_plans[name] for name in POLICIES]))
     validation_losses, validation_oracle = mean_scores(validation_scores)
@@ -346,7 +359,7 @@ def run(input_path, output_dir):
          if storm in refit_storms}, train_validation_rows,
     )
     print(f"Refitting SPO+ on {len(refit.rosters)} storms until the surrogate stops improving", flush=True)
-    model, scaler, final_history, refit_steps, _ = train_linear(refit, train_validation_rows, TRAINING)
+    model, scaler, final_history, refit_training, _ = train_linear(refit, train_validation_rows, TRAINING)
     scaler_ls, coefficients = least_squares_costs(refit)
 
     # Test outcomes are used only after all settings and refit epochs are fixed.
@@ -385,9 +398,10 @@ def run(input_path, output_dir):
             "feature_names": list(FEATURE_NAMES), "feature_mean": scaler.mean_.tolist(),
             "feature_scale": scaler.scale_.tolist(), "coefficients": model.weight.detach().numpy().tolist(),
             "intercepts": model.bias.detach().numpy().tolist(), "training_storms": len(refit.rosters),
-            "training": TRAINING, "selection_steps": steps, "refit_steps": refit_steps,
-            "stopping_rule": f"stop when the best surrogate of the last {PATIENCE} steps improves by under "
-                             f"{MIN_IMPROVEMENT:.1%}, at most {MAX_EPOCHS} steps",
+            "training": TRAINING, "selection_training": training, "refit_training": refit_training,
+            "stopping_rule": f"once the surrogate is below its start, stop when the best of the last {PATIENCE} "
+                             f"steps improves by under {MIN_IMPROVEMENT:.1%}; at most {MAX_EPOCHS} steps; "
+                             "the iterate with the lowest surrogate is kept",
             "validation_checkpoints": checkpoints,
         },
     }
@@ -395,7 +409,8 @@ def run(input_path, output_dir):
         report["models"][name] = {
             "parameters": selected[name],
             "selection_criterion": {"ridge": "storm-balanced validation RMSE in customers out", "size_only": None,
-                                    "least_squares": None, "spo_plus": "fixed in advance; trained to convergence"
+                                    "least_squares": None,
+                                    "spo_plus": "fixed in advance; see linear_model.stopping_rule"
                                     }.get(name, "mean realized validation storm loss"),
             "validation_mean_realized_storm_loss": float(validation_losses[i]),
             "validation_prescriptiveness": prescriptiveness(validation_losses[i], validation_losses[-1], validation_oracle),

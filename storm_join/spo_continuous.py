@@ -199,21 +199,29 @@ def evaluate(query, eligible, plans, prior):
     return scores, means, oracle
 
 
-def trained_checkpoints(method, curve, scored):
-    """Keep SPO+ checkpoints whose training surrogate is below its starting value; keep every MSE checkpoint.
+def trained_checkpoints(method, runs):
+    """Pool a method's checkpoints over its training runs, keeping only trained SPO+ checkpoints.
 
-    A checkpoint that has not improved its own objective is not a trained SPO+ model. If none qualify, the
-    last checkpoint is kept so the comparison still runs, and its row is marked.
+    ``runs`` holds one (training curve, scored checkpoints) pair per learning
+    rate and penalty. An SPO+ checkpoint whose surrogate is not below its run's
+    starting value is not a trained model, so it is dropped. Only if no run
+    produced one is the last checkpoint of the run with the lowest final
+    surrogate kept, marked, so the comparison still runs.
     """
+    def marked(row, flag):
+        return {**row, "surrogate_not_below_start": flag}
+
     if method != "spo_plus":
-        return scored
-    loss_after = {row["steps"]: row["training_loss"] for row in curve}
-    start = loss_after[0]
-    kept = [(row, plan) for row, plan in scored if loss_after[row["epochs"]] < start]
+        return [(marked(row, False), plan) for _, scored in runs for row, plan in scored]
+    kept = []
+    for curve, scored in runs:
+        loss_after = {row["steps"]: row["training_loss"] for row in curve}
+        kept += [(marked(row, False), plan) for row, plan in scored if loss_after[row["epochs"]] < loss_after[0]]
     if kept:
         return kept
+    _, scored = min(runs, key=lambda run: run[0][-1]["training_loss"])
     row, plan = scored[-1]
-    return [({**row, "surrogate_not_below_start": True}, plan)]
+    return [(marked(row, True), plan)]
 
 
 def compare(input_path):
@@ -231,19 +239,21 @@ def compare(input_path):
         scaler = fit_scaler(fitting)
         query = ForecastBlock.build(rosters["validation"], train_knots, oracles, stack)
         for method in METHODS:
-            candidates = []
+            runs = []
             for rate in LEARNING_RATES:
                 for penalty in L2_PENALTIES:
                     parameters = {"learning_rate": rate, "l2": penalty}
                     _, curve, scored = train_model(method, fitting, scaler, parameters, CHECKPOINTS,
                                                    validation=(query, eligible["validation"]))
-                    candidates.extend(trained_checkpoints(method, curve, scored))
+                    runs.append((curve, scored))
                     history.extend({"phase": "selection", **row} for row in curve)
                     print(f"{method} {parameters}: " + ", ".join(
                         f'{row["epochs"]} epochs = {row["mean_realized_storm_loss"]:.5f}' for row, _ in scored
                     ), flush=True)
+            candidates = trained_checkpoints(method, runs)
             chosen, plan = min(candidates, key=lambda item: item[0]["mean_realized_storm_loss"])
-            selected[method] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs")}
+            selected[method] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs",
+                                                              "surrogate_not_below_start")}
             validation_plans[method] = plan
             grid_rows.extend({**row, "selected": row is chosen} for row, _ in candidates)
         validation = evaluate(query, eligible["validation"], validation_plans,

@@ -5,8 +5,11 @@ takes the fraction out of its nearest county in that storm, measured in
 forecast features standardized on the fitting rows, times its own customers
 served. Every county in a scenario therefore comes from the same historical
 storm, so the dependence between counties is the dependence history produced
-rather than an assumption. The storms kept are those whose matched counties
-are nearest on average, and each kept storm gets equal probability.
+rather than an assumption. Storms whose matched counties are nearer on average
+get more probability: a Gaussian kernel in the mean matched distance, with a
+bandwidth that is a multiple of the median distance. Without a bandwidth every
+kept storm gets equal probability. Keeping many storms with graded weights
+gives tail measures such as CVaR enough resolution to tell levels apart.
 """
 
 from dataclasses import dataclass
@@ -44,16 +47,22 @@ class JointScenarios:
         """Each county's expected demand."""
         return self.probabilities @ self.demand
 
+    def effective_scenarios(self):
+        """The reciprocal of the summed squared probabilities."""
+        return float(1 / np.sum(self.probabilities ** 2))
+
 
 def storm_scenarios(fit_storms, fit_x, fit_fraction, query_x, query_customers, storms=None,
-                    customers_per_crew=CUSTOMERS_PER_CREW):
+                    customers_per_crew=CUSTOMERS_PER_CREW, bandwidth=None):
     """Return joint scenarios for one query roster from whole fitting storms.
 
     ``fit_storms`` names each fitting row's storm, ``fit_x`` and ``query_x``
     hold forecast features, and ``fit_fraction`` holds fractions of customers
     out. ``storms`` keeps the storms with the smallest mean matched distance;
-    None keeps every storm. Ties in distance go to the earlier storm ID, and
-    ties in a county's nearest neighbor go to the earlier fitting row.
+    None keeps every storm. ``bandwidth`` weights the kept storms by
+    exp(-(d / (bandwidth * median d))**2 / 2) for mean matched distance d;
+    None weights them equally. Ties in distance go to the earlier storm ID,
+    and ties in a county's nearest neighbor go to the earlier fitting row.
     """
     fit_storms = np.asarray(fit_storms)
     fit_x, query_x = np.asarray(fit_x, dtype=float), np.asarray(query_x, dtype=float)
@@ -65,6 +74,8 @@ def storm_scenarios(fit_storms, fit_x, fit_fraction, query_x, query_customers, s
         raise ValueError("Joint scenarios need fitting rows and a query roster")
     if storms is not None and storms < 1:
         raise ValueError("Keep at least one storm")
+    if bandwidth is not None and not bandwidth > 0:
+        raise ValueError("The bandwidth must be positive")
     scaler = StandardScaler().fit(fit_x)
     fit_z, query_z = scaler.transform(fit_x), scaler.transform(query_x)
     candidates = []
@@ -77,10 +88,16 @@ def storm_scenarios(fit_storms, fit_x, fit_fraction, query_x, query_customers, s
     candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
     kept = candidates if storms is None else candidates[:storms]
     matched = np.array([rows for _, _, rows in kept])
+    distance = np.array([distance for distance, _, _ in kept])
+    if bandwidth is None:
+        weights = np.ones(len(kept))
+    else:
+        scale = bandwidth * max(float(np.median(distance)), 1e-12)
+        weights = np.exp(-0.5 * ((distance - distance.min()) / scale) ** 2)
     return JointScenarios(
         demand=fit_fraction[matched] * query_customers[None, :] / customers_per_crew,
-        probabilities=np.full(len(kept), 1 / len(kept)),
+        probabilities=weights / weights.sum(),
         storm_ids=tuple(storm for _, storm, _ in kept),
         matched=matched,
-        distance=np.array([distance for distance, _, _ in kept]),
+        distance=distance,
     )

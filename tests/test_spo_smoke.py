@@ -33,7 +33,8 @@ def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
     spo_plus.run(county_storm_csv, tmp_path)
     summary = json.loads((tmp_path / "spo_plus_summary.json").read_text())
     assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "least_squares", "spo_plus", "size_only"}
-    assert summary["models"]["spo_plus"]["parameters"]["epochs"] == 3
+    parameters = summary["models"]["spo_plus"]["parameters"]
+    assert parameters["steps_taken"] == 3 and 0 <= parameters["best_steps"] <= 3 and parameters["stopped_by"] == "cap"
     assert set(summary["by_fleet_regime"]["test"]) == {"binding", "slack"}
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"] - 1e-9
@@ -97,7 +98,11 @@ def test_training_stops_once_the_surrogate_plateaus(monkeypatch):
     monkeypatch.setattr(spo_plus, "PATIENCE", 3)
     falling = [{"spo_plus_loss": value} for value in (5.0, 4.0, 3.0, 2.0, 1.0)]
     flat = [{"spo_plus_loss": value} for value in (5.0, 4.0, 3.0, 3.0, 3.0, 2.9999)]
+    transient = [{"spo_plus_loss": value} for value in (1.0, 1.4, 1.3, 1.35, 1.32, 1.31)]
+    zero = [{"spo_plus_loss": value} for value in (1.0, 0.5, 0.0, 0.0, 0.0, 0.0)]
     assert not spo_plus.converged(falling) and spo_plus.converged(flat)
+    assert not spo_plus.converged(transient)  # still above its start: Adam's transient, not convergence
+    assert spo_plus.converged(zero)
 
 
 def test_least_squares_costs_solve_the_weighted_normal_equations(county_storm_csv):
@@ -118,10 +123,14 @@ def test_least_squares_costs_solve_the_weighted_normal_equations(county_storm_cs
 
 
 def test_unconverged_spo_plus_checkpoints_are_not_selected():
-    curve = [{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 1.5}, {"steps": 4, "training_loss": 0.9}]
-    scored = [({"epochs": 2, "mean_realized_storm_loss": 1.0}, "plan2"), ({"epochs": 4, "mean_realized_storm_loss": 2.0}, "plan4")]
-    assert [plan for _, plan in spo_continuous.trained_checkpoints("spo_plus", curve, scored)] == ["plan4"]
-    assert spo_continuous.trained_checkpoints("mse", curve, scored) == scored
-    stuck = [{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 1.5}, {"steps": 4, "training_loss": 1.2}]
-    kept = spo_continuous.trained_checkpoints("spo_plus", stuck, scored)
-    assert len(kept) == 1 and kept[0][0]["surrogate_not_below_start"]
+    trained = ([{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 0.95}, {"steps": 4, "training_loss": 0.9}],
+               [({"epochs": 2, "mean_realized_storm_loss": 8.0}, "slow2"), ({"epochs": 4, "mean_realized_storm_loss": 7.5}, "slow4")])
+    transient = ([{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 1.6}, {"steps": 4, "training_loss": 1.3}],
+                 [({"epochs": 2, "mean_realized_storm_loss": 9.0}, "fast2"), ({"epochs": 4, "mean_realized_storm_loss": 7.0}, "fast4")])
+    kept = spo_continuous.trained_checkpoints("spo_plus", [trained, transient])
+    assert [plan for _, plan in kept] == ["slow2", "slow4"]  # the untrained run cannot win on validation
+    assert all(row["surrogate_not_below_start"] is False for row, _ in kept)
+    mse = spo_continuous.trained_checkpoints("mse", [transient])
+    assert [plan for _, plan in mse] == ["fast2", "fast4"] and all("surrogate_not_below_start" in row for row, _ in mse)
+    fallback = spo_continuous.trained_checkpoints("spo_plus", [transient])
+    assert [plan for _, plan in fallback] == ["fast4"] and fallback[0][0]["surrogate_not_below_start"] is True
