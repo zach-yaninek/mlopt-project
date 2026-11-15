@@ -92,6 +92,8 @@ def built(tmp_path_factory):
 
     tracked_quiet, untracked = [fips for fips in roster if fips != "12033"][:2]
     records = [(fips, datetime(2020, 9, 1, 6, tzinfo=UTC), 3) for fips in roster if fips != untracked]
+    records += [(fips, moment, 2) for fips in roster if fips not in (untracked, "12033")
+                for moment in (datetime(2020, 8, 16, 6, tzinfo=UTC), datetime(2020, 9, 11, 6, tzinfo=UTC))]
     records.append((untracked, datetime(2019, 12, 1, 6, tzinfo=UTC), 3))  # coverage lapsed months before the storm
     for i in range(7 * 96):  # Escambia background: 15 customers in two of every three slots of the last week
         if i % 3:

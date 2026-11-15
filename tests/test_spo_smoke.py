@@ -66,3 +66,29 @@ def test_training_history_labels_losses_by_completed_steps(county_storm_csv, tmp
     with (tmp_path / "spo_plus_training.csv").open() as stream:
         refit = [row for row in csv.DictReader(stream) if row["phase"] == "refit"]
     assert [int(row["steps"]) for row in refit] == [0, 1, 2, 3]
+
+
+def test_untrained_spo_plus_reproduces_the_unconditional_plan(tmp_path):
+    """An untrained model scores P = 0 even when tied crews decide most of the plan."""
+    import csv
+
+    from conftest import FIELDS, synthetic_rows
+    from storm_join import regression
+    from storm_join.allocation_backtest import forecast_design, forecast_rosters
+
+    path = tmp_path / "county_storm.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(synthetic_rows(seed=3, counties_per_storm=30))
+    eligible, _, _ = regression.load_splits(path)
+    rosters = forecast_rosters(path, regression.SPLIT_YEARS["validation"])
+    block = spo_plus.DecisionBlock.build(rosters, eligible["validation"])
+    (_, _, prior, crews), _ = forecast_design(eligible["train"], rosters)
+    model = spo_plus.initialize_linear(eligible["train"])
+    untrained = spo_plus.linear_dispatch(model, spo_plus.fit_scaler(block), block)
+    benchmark = spo_plus.unconditional_grid_dispatch(prior, crews, block)
+    np.testing.assert_array_equal(untrained, benchmark)
+    per_storm = np.add.reduceat(benchmark, block.offsets[:-1])
+    assert np.any(np.isclose(per_storm, spo_plus.FLEET_BUDGET))  # the fleet binds, so ties matter
+    assert len(set(np.round(benchmark, 6))) > 1  # and identical counties receive different crews

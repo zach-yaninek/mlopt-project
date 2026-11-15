@@ -3,6 +3,7 @@
 import csv
 import gzip
 import json
+from pathlib import Path
 
 import pytest
 
@@ -163,6 +164,7 @@ def test_malformed_lines_stop_the_run_unless_allowed(archive, capsys):
     assert run(archive) == 2
     assert "9/16/2019" in capsys.readouterr().err
     assert not (out / "eaglei").exists() and not (out / "eaglei.partial").exists()
+    assert not (out / "atcf").exists() and not (out / "atcf.partial").exists()  # decks are staged too
     assert run(archive, "--max-malformed", "1") == 0
     manifest = json.loads((out / "eaglei" / "MANIFEST.json").read_text())
     assert manifest["eaglei_years"]["2019"]["malformed_lines"] == 1
@@ -223,3 +225,26 @@ def test_bad_header_fails_before_scanning(archive):
     with pytest.raises(ValueError, match="Unrecognized EAGLE-I header in eaglei_outages_2017.csv"):
         run(archive)
     assert not (out / "eaglei").exists()
+
+
+def test_failed_install_keeps_the_finished_scan(archive, monkeypatch, capsys):
+    _, _, _, out = archive
+    assert run(archive) == 0
+    replace, calls = extract_inputs.os.replace, []
+
+    def flaky(source, destination):
+        if Path(destination).parent == out / "eaglei":  # fail on the third file moved into place
+            calls.append(destination)
+            if len(calls) == 3:
+                raise PermissionError("file in use")
+        return replace(source, destination)
+
+    monkeypatch.setattr(extract_inputs.os, "replace", flaky)
+    with pytest.raises(PermissionError):
+        run(archive)
+    assert "finished scan is kept" in capsys.readouterr().err
+    assert any((out / "eaglei.partial").iterdir())
+    assert not (out / "eaglei" / "MANIFEST.json").exists()  # no manifest describing a half-installed extract
+    monkeypatch.setattr(extract_inputs.os, "replace", replace)
+    assert run(archive) == 0 and not (out / "eaglei.partial").exists()
+    assert (out / "eaglei" / "MANIFEST.json").exists()

@@ -72,6 +72,7 @@ MISSING_TOKENS = frozenset({b"", b"na", b"nan", b"null", b"none"})
 ANNUAL_FILE = re.compile(r"eaglei_outages_(\d{4})\.csv(\.gz)?$")
 ADECK_FILE = re.compile(r"aal\d{2}(\d{4})\.dat\.gz$")
 GENERATED_FILE = re.compile(r"((eaglei_outages|county_day|coverage)_\d{4}\.csv\.gz|.*\.tmp|MANIFEST\.json)$")
+GENERATED_DECK = re.compile(r"(aal\d{6}\.dat\.gz|.*\.tmp)$")
 INVALID = -1
 QUARTERS = frozenset({b"00", b"15", b"30", b"45"})
 HOURS = frozenset(b"%02d" % hour for hour in range(24))
@@ -290,7 +291,7 @@ def scan_year(path, year, header, keys, out_dir):
 
 
 def filter_adecks(atcf_dir, out_dir):
-    """Keep official-forecast and initial-condition lines from each A-deck."""
+    """Write official-forecast and initial-condition lines from each A-deck into ``out_dir``."""
     decks = sorted(
         (path for path in Path(atcf_dir).glob("aal*.dat.gz")
          if ADECK_FILE.search(path.name) and int(ADECK_FILE.search(path.name).group(1)) in SEASONS),
@@ -321,9 +322,6 @@ def filter_adecks(atcf_dir, out_dir):
             raw.close()
         os.replace(tmp, target)
         written.append(target)
-    for path in out_dir.iterdir():
-        if path.is_file() and path not in written and (path.suffix == ".tmp" or path.name.endswith(".dat.gz")):
-            path.unlink()
     return stats, written
 
 
@@ -365,20 +363,30 @@ def scan_all(annual, headers, keys, staging, jobs):
     return year_stats
 
 
-def install(staging, eaglei_dir):
-    """Replace previously generated EAGLE-I outputs with this run's files."""
-    eaglei_dir.mkdir(parents=True, exist_ok=True)
-    for path in eaglei_dir.iterdir():
-        if path.is_file() and GENERATED_FILE.match(path.name):
-            path.unlink()
-    if (eaglei_dir / "aux").exists():
-        shutil.rmtree(eaglei_dir / "aux")
-    installed = []
+def install(staging, target, generated):
+    """Move this run's files from ``staging`` into ``target`` and remove stale generated ones.
+
+    A manifest is removed first, so an interrupted install never leaves one
+    describing files that are gone. Returns the installed files.
+    """
+    target.mkdir(parents=True, exist_ok=True)
+    manifest = target / "MANIFEST.json"
+    if manifest.exists():
+        manifest.unlink()
+    names = {path.name for path in staging.iterdir()}
     for path in sorted(staging.iterdir()):
-        target = eaglei_dir / path.name
-        os.replace(path, target)
-        installed.extend(sorted(target.rglob("*")) if target.is_dir() else [target])
-    return [path for path in installed if path.is_file()]
+        destination = target / path.name
+        if path.is_dir() and destination.exists():
+            shutil.rmtree(destination)
+        os.replace(path, destination)
+    for path in target.iterdir():
+        if path.name not in names and ((path.is_file() and generated.match(path.name)) or path.name == "aux"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+    installed = []
+    for name in sorted(names):
+        path = target / name
+        installed.extend(sorted(item for item in path.rglob("*") if item.is_file()) if path.is_dir() else [path])
+    return installed
 
 
 def main(argv=None):
@@ -411,14 +419,16 @@ def main(argv=None):
     headers = {year: read_header(path) for year, path in annual.items()}
 
     keys, roster_rows = roster_days(args.roster, args.lookback_days, args.horizon_days)
-    eaglei_dir = args.out / "eaglei"
-    staging = args.out / "eaglei.partial"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(parents=True)
+    eaglei_dir, atcf_out = args.out / "eaglei", args.out / "atcf"
+    staging, atcf_staging = args.out / "eaglei.partial", args.out / "atcf.partial"
+    for directory in (staging, atcf_staging):
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True)
+    installing = False
     try:
         print(f"Filtering A-decks in {args.atcf_dir}", flush=True)
-        adeck_stats, decks = filter_adecks(args.atcf_dir, args.out / "atcf")
+        adeck_stats, _ = filter_adecks(args.atcf_dir, atcf_staging)
         print(f"  kept {adeck_stats['kept_lines']:,} of {adeck_stats['lines']:,} lines "
               f"from {adeck_stats['decks']} decks", flush=True)
 
@@ -436,10 +446,18 @@ def main(argv=None):
                   f"{malformed}.", file=sys.stderr)
             return 2
         aux, skipped = copy_aux(args.outage_dir, staging / "aux")
-        outputs = install(staging, eaglei_dir) + decks
+        installing = True
+        outputs = install(staging, eaglei_dir, GENERATED_FILE) + install(atcf_staging, atcf_out, GENERATED_DECK)
+        installing = False
     finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+        if installing:
+            print(f"ERROR: installing the new extract failed partway. The finished scan is kept in {staging} "
+                  f"and {atcf_staging}; move their contents into {eaglei_dir} and {atcf_out}, or rerun.",
+                  file=sys.stderr)
+        else:
+            for directory in (staging, atcf_staging):
+                if directory.exists():
+                    shutil.rmtree(directory)
 
     manifest = {
         "extract_version": VERSION,

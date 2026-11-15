@@ -38,6 +38,16 @@ class BestTrackFix:
     longitude: float
     latitude: float
     radii_34_nm: tuple[int, int, int, int] | None
+    max_wind_kt: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Exposure:
+    """One hour at which a storm exposes a county, how, and the storm's maximum wind then."""
+
+    time: datetime
+    footprint: bool
+    max_wind_kt: float
 
 
 def _signed(value):
@@ -114,24 +124,26 @@ def read_best_tracks(path, storm_ids=None, seasons=None):
                 longitude=_signed(row[5]),
                 latitude=_signed(row[4]),
                 radii_34_nm=None if any(radius < 0 for radius in radii) else radii,
+                max_wind_kt=float(row[6]),
             ))
     for fixes in tracks.values():
         fixes.sort(key=lambda fix: fix.time)
     return tracks
 
 
-def exposure_times(fixes, counties, county_index, candidates):
-    """Return the sorted hourly best-track times at which each candidate county is exposed.
+def exposure_records(fixes, counties, county_index, candidates):
+    """Return the hourly best-track exposures of each candidate county, in time order.
 
     Hours run over the whole track on the UTC hour grid. A county is exposed
-    when the interpolated 34-knot footprint covers part of it or the center
-    passes within 100 km. Hours too far from every candidate are skipped.
+    when the interpolated 34-knot footprint covers part of it (``footprint``)
+    or the center passes within 100 km. Each record keeps the storm's
+    interpolated maximum wind. Hours too far from every candidate are skipped.
     """
     candidates = {int(index) for index in candidates}
     if not fixes or not candidates:
         return {}
     seconds = np.array([fix.time.timestamp() for fix in fixes])
-    times = defaultdict(list)
+    records = defaultdict(list)
     for stamp in range(math.ceil(seconds[0] / 3600) * 3600, math.floor(seconds[-1] / 3600) * 3600 + 1, 3600):
         moment = datetime.fromtimestamp(stamp, UTC)
         left = int(min(np.searchsorted(seconds, stamp, side="right") - 1, len(fixes) - 1))
@@ -141,6 +153,7 @@ def exposure_times(fixes, counties, county_index, candidates):
         before, after = fixes[left], fixes[right]
         longitude = before.longitude + weight * (after.longitude - before.longitude)
         latitude = before.latitude + weight * (after.latitude - before.latitude)
+        wind = before.max_wind_kt + weight * (after.max_wind_kt - before.max_wind_kt)
         radii = None
         if before.radii_34_nm is not None and after.radii_34_nm is not None:
             radii = tuple(a + weight * (b - a) for a, b in zip(before.radii_34_nm, after.radii_34_nm))
@@ -149,17 +162,24 @@ def exposure_times(fixes, counties, county_index, candidates):
         if not candidates.intersection(int(index) for index in county_index.query(
                 center, predicate="dwithin", distance=1.1 * reach + 10_000)):
             continue
-        exposed = {int(index) for index in county_index.query(
+        near = {int(index) for index in county_index.query(
             center, predicate="dwithin", distance=EXPOSURE_CENTER_METERS)} & candidates
+        covered = set()
         if radii is not None and any(radius > 0 for radius in radii):
             polygon = wind_polygon(WindRadii(moment, 0, 34, longitude, latitude, radii, 0))
             for index in county_index.query(polygon, predicate="intersects"):
                 index = int(index)
-                if index in candidates and index not in exposed and counties[index].geometry.intersection(polygon).area > 0:
-                    exposed.add(index)
-        for index in exposed:
-            times[index].append(moment)
-    return dict(times)
+                if index in candidates and counties[index].geometry.intersection(polygon).area > 0:
+                    covered.add(index)
+        for index in sorted(near | covered):
+            records[index].append(Exposure(moment, index in covered, wind))
+    return dict(records)
+
+
+def exposure_times(fixes, counties, county_index, candidates):
+    """Return the sorted hourly best-track times at which each candidate county is exposed."""
+    return {index: [record.time for record in records]
+            for index, records in exposure_records(fixes, counties, county_index, candidates).items()}
 
 
 def last_exposures(fixes, issue, roster, counties, county_index):

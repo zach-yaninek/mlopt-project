@@ -9,17 +9,28 @@ that quarter hour, which marks a collection gap or the end of the data. Blank
 or invalid counts, records off the quarter-hour grid, and duplicate records
 that disagree make their slot unknown.
 
-A county's own feed can fail too. The outcome is withheld, with the reason in
-``feed_gap``, when unknown slots exceed a quarter of the window
-(``unknown_share``); when no record reports a positive count but some counts
-are blank or conflicting (``unknown_counts_only``); when the window has no
-records at all although it outlasts every quiet spell of the 28 days before
-the decision (``no_window_records``); or when a run of absent slots of at least
-12 hours starts right after a reported count, ignoring blank or conflicting
-slots in between, of at least 1,000 customers out, or of at least 100 if the
-run outlasts every quiet spell of those 28 days (``absent_run_after_outage``).
+A county's own feed can fail too. A silent spell is a run of absent slots,
+joined across nationwide collection gaps; its length counts the absent slots,
+including any part before the decision. The outcome is withheld, with the
+reason in ``feed_gap``, when:
+
+- unknown slots exceed a quarter of the window (``unknown_share``);
+- no record reports a positive count but some counts are blank or conflicting
+  (``unknown_counts_only``);
+- unknown slots run for at least 6 hours next to a positive count, where they
+  could hide the peak (``unknown_run_during_outage``);
+- the window has no records at all and its silence outlasts every quiet spell
+  that ended in the 28 days before it (``no_window_records``);
+- a silence of at least 12 hours inside the window starts right after a
+  reported count, skipping unknown slots, of at least 1,000 customers out, or
+  of at least 100 if the feed later returns and the silence outlasts every
+  earlier quiet spell (``absent_run_after_outage``);
+- the window ends in a silence of at least 12 hours that outlasts every
+  earlier quiet spell (``silent_until_window_end``).
+
 Restoration takes counts down gradually, so a large count that vanishes at once
-and stays away means the feed stopped.
+means the feed stopped, and a busy county that falls silent for longer than
+ever before has more likely lost its feed than all its outages.
 
 The background peak is what the county's ordinary outages reach over a period
 as long as the window. Each of the 28 days before the decision gives a daily
@@ -70,8 +81,10 @@ MAX_UNKNOWN_SHARE = 0.25
 GAP_RUN_SLOTS = 48
 GAP_PRIOR_COUNT = 100
 GAP_ABRUPT_COUNT = 1_000
-COVERAGE_HALF_WINDOW = 96
+CENSOR_RUN_SLOTS = 24
+COVERAGE_REFERENCE_SLOTS = 7 * 96
 COVERAGE_GAP_RATIO = 0.2
+UNKNOWN = (UNAVAILABLE, CONFLICT, GAP)
 EXTRACT_FILE = re.compile(r"eaglei_outages_(\d{4})\.csv\.gz$")
 COVERAGE_FILE = re.compile(r"coverage_(\d{4})\.csv\.gz$")
 
@@ -145,11 +158,31 @@ def _quantile(values, probability):
     return _round_half_up(ordered[low] + (position - low) * (ordered[high] - ordered[low]))
 
 
-def _absent_runs(values):
-    """Yield ``(start, stop)`` index ranges of maximal runs of absent slots."""
+def _silent_runs(values):
+    """Yield ``(start, stop, absent)`` for maximal runs of absent and collection-gap slots.
+
+    A run must hold at least one absent slot; ``absent`` counts them, so a
+    nationwide gap neither splits a silence nor lengthens it.
+    """
+    start, absent = None, 0
+    for index, value in enumerate(values):
+        if value == ABSENT or value == GAP:
+            if start is None:
+                start, absent = index, 0
+            absent += value == ABSENT
+        elif start is not None:
+            if absent:
+                yield start, index, absent
+            start = None
+    if start is not None and absent:
+        yield start, len(values), absent
+
+
+def _unknown_runs(values):
+    """Yield ``(start, stop)`` for maximal runs of unknown slots."""
     start = None
     for index, value in enumerate(values):
-        if value == ABSENT:
+        if value in UNKNOWN:
             if start is None:
                 start = index
         elif start is not None:
@@ -159,13 +192,22 @@ def _absent_runs(values):
         yield start, len(values)
 
 
+def _preceding_count(values, start):
+    """Return the last reported count before ``start``, skipping unknown slots, or ABSENT."""
+    position = start - 1
+    while position >= 0 and values[position] in UNKNOWN:
+        position -= 1
+    return values[position] if position >= 0 and values[position] >= 0 else ABSENT
+
+
 def _exclude(counts, start, periods):
     """Copy baseline slots, marking those that start inside any period as excluded."""
     values = list(counts)
     for low, high in periods:
         first = max(0, math.ceil((low - start) / QUARTER_HOUR))
-        stop = min(len(values), math.ceil((high - start) / QUARTER_HOUR))
-        values[first:stop] = [EXCLUDED] * max(0, stop - first)
+        stop = min(len(values), max(0, math.ceil((high - start) / QUARTER_HOUR)))
+        if stop > first:
+            values[first:stop] = [EXCLUDED] * (stop - first)
     return values
 
 
@@ -173,36 +215,53 @@ def _summarize(outcome, baseline, periods):
     """Outcome, feed-health, and background summaries for one county-storm window."""
     window = outcome.counts
     before = _exclude(baseline.counts, baseline.start, periods)
+    if len(before) != len(baseline.counts):
+        raise AssertionError("Excluding periods changed the length of the background")
     reported = [count for count in window if count >= 0]
     absent = window.count(ABSENT)
     blank, conflicts, gaps = window.count(UNAVAILABLE), window.count(CONFLICT), window.count(GAP)
     unknown = blank + conflicts + gaps
 
-    quiet_before = max((stop - start for start, stop in _absent_runs(before)), default=0)
-    series = before + window
-    longest, run_after_outage = 0, False
-    for start, stop in _absent_runs(series):
-        if stop <= len(before):
+    # Quiet spells that ended before the decision; a silence still running at issue belongs to the window.
+    continuing = bool(window) and window[0] in (ABSENT, GAP)
+    quiet_before = max((count for _, stop, count in _silent_runs(before)
+                        if not (continuing and stop == len(before))), default=0)
+    # Runs and preceding counts use the raw background, so excluded periods cannot hide a dying feed.
+    series = baseline.counts + window
+    offset = len(baseline.counts)
+    longest, run_after_outage, silent_end = 0, False, False
+    for start, stop, count in _silent_runs(series):
+        if stop <= offset:
             continue
-        inside = stop - max(start, len(before))
+        inside = sum(1 for value in series[max(start, offset):stop] if value == ABSENT)
         longest = max(longest, inside)
         if inside < GAP_RUN_SLOTS:
             continue
-        position = start - 1
-        while position >= 0 and series[position] in (UNAVAILABLE, CONFLICT):
-            position -= 1
-        preceding = series[position] if position >= 0 else ABSENT
-        if preceding >= GAP_ABRUPT_COUNT or (preceding >= GAP_PRIOR_COUNT and inside > quiet_before):
+        preceding = _preceding_count(series, start)
+        terminal = stop == len(series)
+        outlasts = count > quiet_before
+        if preceding >= GAP_ABRUPT_COUNT or (not terminal and preceding >= GAP_PRIOR_COUNT and outlasts):
             run_after_outage = True
+        if terminal and outlasts:
+            silent_end = True
+    censored = any(
+        stop - max(start, offset) >= CENSOR_RUN_SLOTS
+        and ((start > 0 and series[start - 1] > 0) or (stop < len(series) and series[stop] > 0))
+        for start, stop in _unknown_runs(series) if stop > offset
+    )
     feed_gap = ""
     if unknown > MAX_UNKNOWN_SHARE * len(window):
         feed_gap = "unknown_share"
     elif max(reported, default=0) == 0 and blank + conflicts:
         feed_gap = "unknown_counts_only"
-    elif not reported and not blank and not conflicts and longest >= GAP_RUN_SLOTS and longest > quiet_before:
+    elif censored:
+        feed_gap = "unknown_run_during_outage"
+    elif not reported and not blank and not conflicts and silent_end:
         feed_gap = "no_window_records"
     elif run_after_outage:
         feed_gap = "absent_run_after_outage"
+    elif silent_end:
+        feed_gap = "silent_until_window_end"
 
     peak = None if feed_gap else max(reported + ([0] if absent else []), default=None)
     first_peak, at_peak, final = "", 0, 0
@@ -355,16 +414,20 @@ def collection_gaps(coverage, spans):
 
     A slot is a gap when no county reported in it, which includes time before
     the first and after the last record, or when its nationwide count is below
-    a fifth of the median over the surrounding 24 hours on each side.
+    a fifth of the median over the 7 days before it. The trailing reference
+    keeps a collapse lasting days from setting its own baseline.
     """
     gaps = []
-    width = 2 * COVERAGE_HALF_WINDOW + 1
     for low, high in _merge(spans):
-        counts = np.array([coverage.get(slot, 0) for slot in range(low - COVERAGE_HALF_WINDOW,
-                                                                     high + COVERAGE_HALF_WINDOW)], dtype=float)
-        medians = np.median(np.lib.stride_tricks.sliding_window_view(counts, width), axis=1)
-        center = counts[COVERAGE_HALF_WINDOW:len(counts) - COVERAGE_HALF_WINDOW]
-        gaps.append(low + np.flatnonzero((center == 0) | (center < COVERAGE_GAP_RATIO * medians)))
+        counts = np.array([coverage.get(slot, 0) for slot in range(low - COVERAGE_REFERENCE_SLOTS, high)],
+                          dtype=float)
+        for chunk in range(0, high - low, 4096):
+            stop = min(chunk + 4096, high - low)
+            reference = np.median(np.lib.stride_tricks.sliding_window_view(
+                counts[chunk:stop + COVERAGE_REFERENCE_SLOTS - 1], COVERAGE_REFERENCE_SLOTS), axis=1)
+            center = counts[chunk + COVERAGE_REFERENCE_SLOTS:stop + COVERAGE_REFERENCE_SLOTS]
+            flagged = (center == 0) | (center < COVERAGE_GAP_RATIO * reference)
+            gaps.append(low + chunk + np.flatnonzero(flagged))
     return np.unique(np.concatenate(gaps)) if gaps else np.empty(0, dtype=np.int64)
 
 

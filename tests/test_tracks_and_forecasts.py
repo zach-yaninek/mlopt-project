@@ -152,17 +152,47 @@ def test_laura_inside_marco_windows_is_flagged(conus):
     counties, tree, index = conus
     season = tracks.read_best_tracks(BEST_TRACKS, seasons=range(2020, 2021))
     parishes = [index["22051"], index["22057"]]
-    exposures = {storm: tracks.exposure_times(fixes, counties, tree, parishes) for storm, fixes in season.items()}
+    exposures = {storm: tracks.exposure_records(fixes, counties, tree, parishes) for storm, fixes in season.items()}
     issue = datetime(2020, 8, 22, 21, tzinfo=UTC)  # Marco's decision
     for parish in parishes:
-        marco = [moment for moment in exposures["AL142020"][parish] if moment >= issue]
+        marco = [hit.time for hit in exposures["AL142020"][parish] if hit.time >= issue]
         end, rule = tracks.outcome_window_end(issue, marco[-1])
         assert rule == "exposure_plus_72h" and end >= datetime(2020, 8, 28, 8, tzinfo=UTC)
         periods, overlapping = exposure_periods("AL142020", parish, issue, end, exposures)
         assert overlapping == {"AL132020"}
-        laura = exposures["AL132020"][parish]
-        assert (laura[0], laura[-1] + tracks.POST_EXPOSURE) in periods
-        assert all(low >= issue for low, _ in periods)  # Cristobal in June is outside the 28-day background
+        assert periods == []  # Laura came after the decision and Cristobal long before the background
+
+
+def test_weak_remnant_does_not_flag_henri_but_leaves_its_background(conus):
+    """Fred (AL062021) passed as a 25-knot remnant low just before Henri's decision."""
+    from storm_join.build import exposure_periods
+
+    counties, tree, index = conus
+    season = tracks.read_best_tracks(BEST_TRACKS, seasons=range(2021, 2022))
+    county = index["25027"]  # Worcester, MA
+    exposures = {storm: tracks.exposure_records(fixes, counties, tree, [county]) for storm, fixes in season.items()}
+    fred = exposures["AL062021"][county]
+    assert not any(hit.footprint for hit in fred) and max(hit.max_wind_kt for hit in fred) < 34
+    issue = datetime(2021, 8, 20, 21, tzinfo=UTC)  # Henri's decision
+    periods, overlapping = exposure_periods("AL082021", county, issue, issue + timedelta(hours=160), exposures)
+    assert overlapping == set()
+    assert (fred[0].time, fred[-1].time + tracks.POST_EXPOSURE) in periods
+
+
+def test_hurricane_footprint_keeps_restoration_out_of_the_next_background(conus):
+    """Helene's hurricane-force footprint over Pinellas, FL stays out of Milton's background for 14 days."""
+    from storm_join.build import HURRICANE_TAIL, exposure_periods
+
+    counties, tree, index = conus
+    season = tracks.read_best_tracks(BEST_TRACKS, seasons=range(2024, 2025))
+    county = index["12103"]
+    exposures = {storm: tracks.exposure_records(fixes, counties, tree, [county]) for storm, fixes in season.items()}
+    helene = exposures["AL092024"][county]
+    assert any(hit.footprint and hit.max_wind_kt >= 64 for hit in helene)
+    issue = datetime(2024, 10, 7, 3, tzinfo=UTC)  # a Milton-like decision
+    periods, overlapping = exposure_periods("AL142024", county, issue, issue + timedelta(hours=120), exposures)
+    assert (helene[0].time, helene[-1].time + HURRICANE_TAIL) in periods
+    assert "AL092024" not in overlapping  # Helene's last strong contact ended days before the decision
 
 
 def test_exposure_times_match_last_exposures(conus):

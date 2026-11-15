@@ -96,6 +96,7 @@ class FittingBlock(ForecastBlock):
     costs: list
     solutions: list
     objectives: list
+    labeled: np.ndarray
 
     @classmethod
     def from_rosters(cls, rosters, eligible, knots, oracles, stack):
@@ -103,6 +104,8 @@ class FittingBlock(ForecastBlock):
         active_storms = {row["storm_id"] for row in eligible}
         fit_rosters = {storm: rows for storm, rows in rosters.items() if storm in active_storms}
         block = ForecastBlock.build(fit_rosters, knots, oracles, stack)
+        keys = {(row["storm_id"], row["fips_code"]) for row in eligible}
+        labeled = np.array([(storm, row["fips_code"]) in keys for storm, rows in fit_rosters.items() for row in rows])
         costs = target_costs(fit_rosters, eligible, knots)
         solutions, objectives = [], []
         for cost in costs:
@@ -111,7 +114,7 @@ class FittingBlock(ForecastBlock):
             solution, objective = oracle.solve()
             solutions.append(solution)
             objectives.append(objective)
-        return cls(**vars(block), costs=costs, solutions=solutions, objectives=objectives)
+        return cls(**vars(block), costs=costs, solutions=solutions, objectives=objectives, labeled=labeled)
 
 
 def predict_cost(model, features):
@@ -130,13 +133,14 @@ def train_model(method, fitting, scaler, parameters, checkpoints, validation=Non
     """Optimize one training objective and retain each scored checkpoint."""
     features = torch.as_tensor(scaler.transform(fitting.features), dtype=torch.float32)
     targets = torch.as_tensor(np.vstack(fitting.costs), dtype=torch.float32)
-    weights = torch.as_tensor(storm_weights([
-        storm for storm, rows in fitting.rosters.items() for _ in rows
-    ]), dtype=torch.float32)
+    storms = [storm for storm, rows in fitting.rosters.items() for _ in rows]
+    weights = torch.as_tensor(storm_weights(storms), dtype=torch.float32)
+    # Start from the covariate-free profile: the storm-balanced mean over labeled rows only.
+    labeled_weights = torch.as_tensor(storm_weights(np.asarray(storms)[fitting.labeled].tolist()), dtype=torch.float32)
     model = torch.nn.Linear(features.shape[1], targets.shape[1] - 1)
     with torch.no_grad():
         model.weight.zero_()
-        model.bias.copy_(weights @ targets[:, 1:])
+        model.bias.copy_(labeled_weights @ targets[torch.as_tensor(fitting.labeled), 1:])
     optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
 
     if method == "mse":

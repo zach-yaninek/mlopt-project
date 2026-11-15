@@ -138,15 +138,20 @@ def loss_groups(block):
     return result
 
 
+def unconditional_profile(prior, crews):
+    """The covariate-free policy's marginal costs, rounded as the float32 linear model stores them."""
+    return (prior @ marginal_costs(crews, **COSTS)).astype(np.float32).astype(float)
+
+
 def initialize_linear(eligible):
-    """Start from the storm-balanced historical mean marginal-cost profile, the unconditional policy's costs."""
+    """Start at the unconditional policy: zero weights and its storm-balanced marginal-cost profile."""
     torch.manual_seed(SEED)
     model = torch.nn.Linear(len(FEATURE_NAMES), int(FLEET_BUDGET / STEP))
     _, target, weights = modeling_arrays(eligible)
-    initial_cost = weights @ marginal_costs(target / CUSTOMERS_PER_CREW, **COSTS)
     with torch.no_grad():
         model.weight.zero_()
-        model.bias.copy_(torch.as_tensor(initial_cost, dtype=torch.float32))
+        model.bias.copy_(torch.as_tensor(unconditional_profile(weights, target / CUSTOMERS_PER_CREW),
+                                         dtype=torch.float32))
     return model
 
 
@@ -216,9 +221,11 @@ def size_only_grid_dispatch(prior, fractions, customers, block):
 
 
 def unconditional_grid_dispatch(prior, crews, block):
-    """Covariate-free benchmark: every county gets the pooled storm-balanced distribution of excess demand."""
-    profile = prior @ marginal_costs(crews, **COSTS)
-    return block.allocate(np.tile(profile, (len(block.features), 1)))
+    """Covariate-free benchmark: every county gets the pooled storm-balanced distribution of excess demand.
+
+    It uses exactly the costs an untrained SPO+ model predicts, so that model scores P = 0.
+    """
+    return block.allocate(np.tile(unconditional_profile(prior, crews), (len(block.features), 1)))
 
 
 def ridge_dispatch(forecast, block):

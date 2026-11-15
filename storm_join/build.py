@@ -13,7 +13,7 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -29,7 +29,9 @@ from .outages import (
     BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, extract_years, prior_record_days,
     read_county_days, read_coverage, summarize_outages,
 )
-from .tracks import MAX_WINDOW, POST_EXPOSURE, exposure_times, forecast_track_features, outcome_window_end, read_best_tracks
+from .tracks import (
+    MAX_WINDOW, POST_EXPOSURE, exposure_records, forecast_track_features, outcome_window_end, read_best_tracks,
+)
 
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +54,9 @@ CUSTOMER_RATIO_BAND = (0.2, 1.2)
 FIPS_COLUMNS = ("county_fips", "fips_code", "county_fips_code", "fips", "geoid", "countyfips")
 CUSTOMER_COLUMNS = ("customers", "total_customers", "mcc", "customer_count", "modeled_customers", "customers_modeled")
 CUSTOMER_FILE = re.compile(r"mcc", re.IGNORECASE)
+STRONG_CONTACT_KT = 34
+HURRICANE_KT = 64
+HURRICANE_TAIL = timedelta(days=14)
 
 
 @dataclass(frozen=True)
@@ -282,27 +287,33 @@ def overlapping_windows(windows):
 
 
 def exposure_periods(storm_id, index, issue, end, exposures):
-    """Other storms' exposure periods for a county, and the storms overlapping its outcome window.
+    """Other storms' background exclusions for a county, and the storms overlapping its outcome window.
 
-    Each other storm's period runs from its first exposure of the county to 72
-    hours after its last. Periods that reach the 28-day background or the
-    outcome window are returned, plus the storm's own exposure before issue.
+    ``exposures`` maps storm IDs to ``exposure_records`` results. Another
+    storm overlaps the window when its strong contact with the county, a
+    34-knot footprint or a center within 100 km of a storm of at least 34
+    knots, comes within 72 hours of the window. The background skips every
+    contact from first exposure to 72 hours after the last, or 14 days after
+    it when a hurricane's footprint covered the county, since restoration
+    can outlast three days. It also skips the storm's own exposure before issue.
     """
     periods, overlapping = [], set()
-    for other_id, times in exposures.items():
-        hits = times.get(index)
+    for other_id, records in exposures.items():
+        hits = records.get(index)
         if not hits:
             continue
         if other_id == storm_id:
-            before = [moment for moment in hits if moment < issue]
+            before = [hit.time for hit in hits if hit.time < issue]
             if before:
                 periods.append((before[0], issue))
             continue
-        low, high = hits[0], hits[-1] + POST_EXPOSURE
-        if high > issue - BASELINE_LOOKBACK and low < end:
+        severe = any(hit.footprint and hit.max_wind_kt >= HURRICANE_KT for hit in hits)
+        low, high = hits[0].time, hits[-1].time + (HURRICANE_TAIL if severe else POST_EXPOSURE)
+        if high > issue - BASELINE_LOOKBACK and low < issue:
             periods.append((low, high))
-            if high > issue:
-                overlapping.add(other_id)
+        strong = [hit.time for hit in hits if hit.footprint or hit.max_wind_kt >= STRONG_CONTACT_KT]
+        if strong and strong[0] < end and strong[-1] + POST_EXPOSURE > issue:
+            overlapping.add(other_id)
     return periods, overlapping
 
 
@@ -405,7 +416,7 @@ def main():
 
     best_tracks = read_best_tracks(BEST_TRACKS, seasons=SEASONS)
     candidates = {index for _, _, roster in decisions for index, _ in roster}
-    exposures = {storm_id: exposure_times(fixes, counties, county_index, candidates)
+    exposures = {storm_id: exposure_records(fixes, counties, county_index, candidates)
                  for storm_id, fixes in sorted(best_tracks.items())}
     missing_tracks = sorted(storm_id for storm_id, _, _ in decisions if storm_id not in best_tracks)
     if missing_tracks:
@@ -420,7 +431,7 @@ def main():
         own = exposures.get(storm_id, {})
         for index, features in roster:
             county = counties[index]
-            inside = [moment for moment in own.get(index, ()) if issue <= moment <= issue + MAX_WINDOW]
+            inside = [hit.time for hit in own.get(index, ()) if issue <= hit.time <= issue + MAX_WINDOW]
             last = inside[-1] if inside else None
             end, rule = outcome_window_end(issue, last)
             if storm_id not in best_tracks:
@@ -457,6 +468,9 @@ def main():
     first_year = min(window.start - BASELINE_LOOKBACK for window in windows).year
     last_year = max(window.end for window in windows).year
     years = sorted(year for year in extract_years(EAGLEI) if first_year - 1 <= year <= last_year + 1)
+    if not years:
+        raise FileNotFoundError(f"No EAGLE-I extracts in {EAGLEI}; run storm_join/extract_inputs.py "
+                                "--roster storm_join/results/roster.csv, which this build has just written")
     county_days = read_county_days(EAGLEI, roster_fips, years)
     coverage = read_coverage(EAGLEI, years)
     data_start = datetime.fromtimestamp(min(coverage) * 900, UTC).date() if coverage else None
@@ -493,6 +507,9 @@ def main():
     by_kind = Counter("roster window" if key in roster_overlaps else "best-track exposure"
                       for key in exposure_overlaps if roster_overlaps.get(key) or exposure_overlaps[key])
     print(f"Rows overlapping another storm: {dict(by_kind)}", flush=True)
+    withheld = Counter((row["outage_window_rule"], row["feed_gap"]) for row in county_rows
+                       if row["county_tracked"] and row["feed_gap"])
+    print(f"Feed gaps by window rule: {dict(sorted(withheld.items()))}", flush=True)
 
 
 if __name__ == "__main__":
