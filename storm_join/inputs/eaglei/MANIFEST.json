@@ -1,0 +1,1415 @@
+{
+  "extract_version": 2,
+  "parameters": {
+    "lookback_days": 35,
+    "horizon_days": 14,
+    "techniques": [
+      "OFCL",
+      "OFCO",
+      "CARQ"
+    ],
+    "seasons": [
+      2015,
+      2025
+    ],
+    "max_malformed": 0
+  },
+  "roster": {
+    "file": "county_storm.csv",
+    "rows": 1663,
+    "sha256": "758e2f777e165e07c1177cdc3b31fa1b8a95eb13c6f7c6919da5f184734ceb3b"
+  },
+  "eaglei_years": {
+    "2014": {
+      "source": "eaglei_outages_2014.csv",
+      "source_bytes": 78056250,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 1689460,
+      "empty_lines": 0,
+      "window_rows": 0,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 0,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [],
+      "county_days": 70276,
+      "counties": 2152,
+      "quarter_hours_with_records": 5695,
+      "first_quarter_hour": "2014-11-01 04:00",
+      "last_quarter_hour": "2014-12-31 00:00"
+    },
+    "2015": {
+      "source": "eaglei_outages_2015.csv",
+      "source_bytes": 598963737,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 12939157,
+      "empty_lines": 0,
+      "window_rows": 59588,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 0,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [],
+      "county_days": 485528,
+      "counties": 2498,
+      "quarter_hours_with_records": 34519,
+      "first_quarter_hour": "2015-01-01 00:00",
+      "last_quarter_hour": "2015-12-31 00:00"
+    },
+    "2016": {
+      "source": "eaglei_outages_2016.csv",
+      "source_bytes": 619779314,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 13306024,
+      "empty_lines": 0,
+      "window_rows": 188547,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 0,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [],
+      "county_days": 496893,
+      "counties": 2405,
+      "quarter_hours_with_records": 34764,
+      "first_quarter_hour": "2016-01-01 00:00",
+      "last_quarter_hour": "2016-12-31 00:00"
+    },
+    "2017": {
+      "source": "eaglei_outages_2017.csv",
+      "source_bytes": 698796929,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 15078364,
+      "empty_lines": 0,
+      "window_rows": 211064,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 1410,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01003,Baldwin,Alabama,8,2017-11-22 17:00:09",
+        "01011,Bullock,Alabama,1,2017-11-22 17:00:09",
+        "01015,Calhoun,Alabama,3,2017-11-22 17:00:09",
+        "01027,Clay,Alabama,1,2017-11-22 17:00:09",
+        "01031,Coffee,Alabama,1,2017-11-22 17:00:09"
+      ],
+      "county_days": 552252,
+      "counties": 2887,
+      "quarter_hours_with_records": 34705,
+      "first_quarter_hour": "2017-01-01 00:00",
+      "last_quarter_hour": "2017-12-31 00:00"
+    },
+    "2018": {
+      "source": "eaglei_outages_2018.csv",
+      "source_bytes": 999210542,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 21776806,
+      "empty_lines": 0,
+      "window_rows": 257423,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 15473,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01005,Barbour,Alabama,2,2018-01-03 01:45:01",
+        "01011,Bullock,Alabama,1,2018-01-03 01:45:01",
+        "01015,Calhoun,Alabama,4,2018-01-03 01:45:01",
+        "01017,Chambers,Alabama,1,2018-01-03 01:45:01",
+        "01029,Cleburne,Alabama,3,2018-01-03 01:45:01"
+      ],
+      "county_days": 729387,
+      "counties": 2895,
+      "quarter_hours_with_records": 34775,
+      "first_quarter_hour": "2018-01-01 00:00",
+      "last_quarter_hour": "2018-12-31 00:00"
+    },
+    "2019": {
+      "source": "eaglei_outages_2019.csv",
+      "source_bytes": 1102778792,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 24074122,
+      "empty_lines": 0,
+      "window_rows": 281158,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 132,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01003,Baldwin,Alabama,,2019-07-17 00:35:00",
+        "01099,Monroe,Alabama,,2019-07-17 00:35:00",
+        "04007,Gila,Arizona,,2019-07-17 00:35:00",
+        "04013,Maricopa,Arizona,,2019-07-17 00:35:00",
+        "04021,Pinal,Arizona,,2019-07-17 00:35:00"
+      ],
+      "county_days": 794693,
+      "counties": 3025,
+      "quarter_hours_with_records": 34902,
+      "first_quarter_hour": "2019-01-01 00:00",
+      "last_quarter_hour": "2019-12-31 00:00"
+    },
+    "2020": {
+      "source": "eaglei_outages_2020.csv",
+      "source_bytes": 1170699724,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 25545517,
+      "empty_lines": 0,
+      "window_rows": 488775,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 3747,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01001,Autauga,Alabama,4,2020-11-12 16:16:00",
+        "01003,Baldwin,Alabama,5,2020-11-12 16:16:00",
+        "01007,Bibb,Alabama,4,2020-11-12 16:16:00",
+        "01011,Bullock,Alabama,,2020-11-12 16:16:00",
+        "01013,Butler,Alabama,,2020-11-12 16:16:00"
+      ],
+      "county_days": 864125,
+      "counties": 3072,
+      "quarter_hours_with_records": 35029,
+      "first_quarter_hour": "2020-01-01 00:00",
+      "last_quarter_hour": "2020-12-31 00:00"
+    },
+    "2021": {
+      "source": "eaglei_outages_2021.csv",
+      "source_bytes": 1141058232,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 24826102,
+      "empty_lines": 0,
+      "window_rows": 349896,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 498,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01003,Baldwin,Alabama,1,2021-10-21 05:16:00",
+        "01009,Blount,Alabama,42,2021-10-21 05:16:00",
+        "01021,Chilton,Alabama,4,2021-10-21 05:16:00",
+        "01073,Jefferson,Alabama,4,2021-10-21 05:16:00",
+        "01097,Mobile,Alabama,14,2021-10-21 05:16:00"
+      ],
+      "county_days": 828129,
+      "counties": 3045,
+      "quarter_hours_with_records": 34926,
+      "first_quarter_hour": "2021-01-01 00:00",
+      "last_quarter_hour": "2021-12-31 00:00"
+    },
+    "2022": {
+      "source": "eaglei_outages_2022.csv",
+      "source_bytes": 1187596176,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 25796465,
+      "empty_lines": 0,
+      "window_rows": 326551,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 0,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [],
+      "county_days": 846168,
+      "counties": 3057,
+      "quarter_hours_with_records": 35037,
+      "first_quarter_hour": "2022-01-01 00:00",
+      "last_quarter_hour": "2022-12-31 23:45"
+    },
+    "2023": {
+      "source": "eaglei_outages_2023.csv",
+      "source_bytes": 1199752423,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "sum",
+        "run_start_time"
+      ],
+      "lines": 26101051,
+      "empty_lines": 0,
+      "window_rows": 319785,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 819,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "01001,Autauga,Alabama,1,2023-03-22 20:31:00",
+        "01003,Baldwin,Alabama,1,2023-03-22 20:31:00",
+        "01007,Bibb,Alabama,4,2023-03-22 20:31:00",
+        "01009,Blount,Alabama,4,2023-03-22 20:31:00",
+        "01015,Calhoun,Alabama,83,2023-03-22 20:31:00"
+      ],
+      "county_days": 870389,
+      "counties": 3058,
+      "quarter_hours_with_records": 35024,
+      "first_quarter_hour": "2023-01-01 00:00",
+      "last_quarter_hour": "2023-12-31 23:45"
+    },
+    "2024": {
+      "source": "eaglei_outages_2024.csv",
+      "source_bytes": 1444846424,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time",
+        "total_customers"
+      ],
+      "lines": 27701334,
+      "empty_lines": 0,
+      "window_rows": 592488,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 0,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [],
+      "county_days": 850087,
+      "counties": 3061,
+      "quarter_hours_with_records": 35095,
+      "first_quarter_hour": "2024-01-01 00:00",
+      "last_quarter_hour": "2024-12-31 23:45"
+    },
+    "2025": {
+      "source": "eaglei_outages_2025.csv",
+      "source_bytes": 1402347695,
+      "header": [
+        "fips_code",
+        "county",
+        "state",
+        "customers_out",
+        "run_start_time"
+      ],
+      "lines": 30482141,
+      "empty_lines": 0,
+      "window_rows": 27609,
+      "malformed_lines": 0,
+      "invalid_counts": 0,
+      "misaligned_timestamps": 121,
+      "padded_fips_lines": 0,
+      "other_year_lines": 0,
+      "malformed_examples": [],
+      "invalid_count_examples": [],
+      "misaligned_examples": [
+        "06037,Los Angeles,California,10,2025-09-06 21:00:44",
+        "06037,Los Angeles,California,10,2025-09-06 21:15:40",
+        "06037,Los Angeles,California,10,2025-09-06 21:30:40",
+        "06037,Los Angeles,California,10,2025-09-06 21:45:48",
+        "06037,Los Angeles,California,10,2025-09-06 22:00:41"
+      ],
+      "county_days": 854317,
+      "counties": 3076,
+      "quarter_hours_with_records": 35028,
+      "first_quarter_hour": "2025-01-01 00:00",
+      "last_quarter_hour": "2025-12-31 23:45"
+    }
+  },
+  "atcf": {
+    "decks": 206,
+    "source_bytes": 265659459,
+    "lines": 20775194,
+    "kept_lines": 111587
+  },
+  "aux_files": [
+    {
+      "file": "DQI.csv",
+      "bytes": 4338,
+      "sha256": "b9a027fd5c5e299e682b459e5ea8d63d7a77b508c2be13a35fbf84fb3da89bc8"
+    },
+    {
+      "file": "DQI_processing.R",
+      "bytes": 7201,
+      "sha256": "0417f070f0bb4a1d05b6e492746f6c7d7a128fd748af672ca41eaaa9999d3909"
+    },
+    {
+      "file": "MCC.csv",
+      "bytes": 40584,
+      "sha256": "d7fbe0d60ea71273f68bd744408059491fbc7f85b6254882d17783d7762bf65e"
+    },
+    {
+      "file": "Uri_Map.R",
+      "bytes": 2249,
+      "sha256": "cf46075b4d62702d278ceb8eba9afc683624df250c71ecc48268a3762174e467"
+    },
+    {
+      "file": "coverage_history.csv",
+      "bytes": 11965,
+      "sha256": "a5f102ee31d7c8ea5676679ec8a89a1e786bbe482d48f85c9a058a388a593267"
+    }
+  ],
+  "aux_files_skipped_over_50MB": [],
+  "outputs": {
+    "atcf/aal012015.dat.gz": {
+      "bytes": 2944,
+      "sha256": "4eddffac4ce03848cb39d67e57751ed70c123654381dbf9ad0e7b15dd7bbcfc9"
+    },
+    "atcf/aal012016.dat.gz": {
+      "bytes": 3384,
+      "sha256": "d96fc55447dfba123bec27f66ab8f2e754028c6d63a62c09dedd7cf24e029aca"
+    },
+    "atcf/aal012017.dat.gz": {
+      "bytes": 1761,
+      "sha256": "2fcc0e72e768dc007853a9b00458277cdf703a6ccc78a41f310cf9d801052108"
+    },
+    "atcf/aal012018.dat.gz": {
+      "bytes": 5032,
+      "sha256": "75a4c7d5eb460101b9bc4833290bf49b4ccf4bf656dd0b819852d562a72d8367"
+    },
+    "atcf/aal012019.dat.gz": {
+      "bytes": 1167,
+      "sha256": "78f53c7ee25660991d466be74128010fd9d47fa278bae9f511b6f1b39e9b6cb3"
+    },
+    "atcf/aal012020.dat.gz": {
+      "bytes": 3443,
+      "sha256": "b765d688efe8ecd14667e337c14798a6d2e679f2aed933e70720f3e631b3bd76"
+    },
+    "atcf/aal012021.dat.gz": {
+      "bytes": 1951,
+      "sha256": "a14041c9d4b85dd3db458cc1a3ade70ea3a33db004552c8d7108f8b712919f10"
+    },
+    "atcf/aal012022.dat.gz": {
+      "bytes": 4174,
+      "sha256": "9ea2f021ffacf77a1d6395628fa1d3a91dfc4af454abf690fd790d99756846c6"
+    },
+    "atcf/aal012023.dat.gz": {
+      "bytes": 494,
+      "sha256": "5cad8092dca727c341f775e5c9b889869e64be5aaf9c2ea314c98188646d8ec0"
+    },
+    "atcf/aal012024.dat.gz": {
+      "bytes": 2201,
+      "sha256": "7aeae16de669eba9c8fbd11bbe773a7c20b63e6ddc28b2e63805a969bc97cd02"
+    },
+    "atcf/aal012025.dat.gz": {
+      "bytes": 982,
+      "sha256": "d8fde9ac13714e61be8c09e742e992309391481ac9f9b376e93b4c7d989ef985"
+    },
+    "atcf/aal022015.dat.gz": {
+      "bytes": 2052,
+      "sha256": "2d7fd76e253132af35ec39039648b1ec1293db2e60773f15f94c24d63253b363"
+    },
+    "atcf/aal022016.dat.gz": {
+      "bytes": 4941,
+      "sha256": "887355b8d6c27d97e0b4d7cf0cd955a225db60c0057fe1df53ee33c8e0a27d7b"
+    },
+    "atcf/aal022017.dat.gz": {
+      "bytes": 2109,
+      "sha256": "62b11005aaf0052a827602d543ad6cfc21be5be554e9aa254dbe0aec337422a8"
+    },
+    "atcf/aal022018.dat.gz": {
+      "bytes": 5841,
+      "sha256": "535e00d4dd0aeb851974ab625f6b44f2087b400a4ccff938cebbb89d58be8cbb"
+    },
+    "atcf/aal022019.dat.gz": {
+      "bytes": 4757,
+      "sha256": "a3ce9a8afabe590826e81cbaf075ec2fd85375734d5134da8736c1d805ca17c2"
+    },
+    "atcf/aal022020.dat.gz": {
+      "bytes": 1079,
+      "sha256": "6afa9392da603ddab286a393533679bf81075b4b70182555bebbf03597fcf749"
+    },
+    "atcf/aal022021.dat.gz": {
+      "bytes": 1337,
+      "sha256": "516c3011bc0f4db8a61128975ed7757592efb34a5ee5109843b8df2c8a132814"
+    },
+    "atcf/aal022022.dat.gz": {
+      "bytes": 5899,
+      "sha256": "e2c109964cb112390986c2eea8fa7ddc2cce1b2b2183bdce21d85f7c0c6157e5"
+    },
+    "atcf/aal022023.dat.gz": {
+      "bytes": 1623,
+      "sha256": "cb9b0cbd4e2c1c43973689f49cbb8c84ccbfaf613e421957b128f2fc323b6a7c"
+    },
+    "atcf/aal022024.dat.gz": {
+      "bytes": 15317,
+      "sha256": "25f5312f26478d90c149150ca65b32b453206567771061542c9325ccfaf62fbe"
+    },
+    "atcf/aal022025.dat.gz": {
+      "bytes": 1302,
+      "sha256": "b76a3126c4b4b6654a0cab74cdd1636c8d77b9978a1a3d3ec15c03be3e4df367"
+    },
+    "atcf/aal032015.dat.gz": {
+      "bytes": 1604,
+      "sha256": "8ef92f9ff20d732591286590dcf6eec51daccc6a22accca2787ffb178895f922"
+    },
+    "atcf/aal032016.dat.gz": {
+      "bytes": 2979,
+      "sha256": "ed80f2fdf4a329704b8e3663016edfee9c5410d5854226e80485be3c8bb2634a"
+    },
+    "atcf/aal032017.dat.gz": {
+      "bytes": 2963,
+      "sha256": "ca9445d51f6306dab68cb3c4b59d690ab406578cc749b98147efb457bb700622"
+    },
+    "atcf/aal032018.dat.gz": {
+      "bytes": 6758,
+      "sha256": "86ac1845e9fc9ad7374dd4d23e78a15b0c7e850ced55e71456ce3cefe061a23a"
+    },
+    "atcf/aal032019.dat.gz": {
+      "bytes": 991,
+      "sha256": "6f1910851c3542ef488e18b25a2e1540653b0ea0fb9c6c063bd7a4a85a421b3e"
+    },
+    "atcf/aal032020.dat.gz": {
+      "bytes": 6574,
+      "sha256": "1fed9104a25e3ebb487e3b8ee4fa5d9f999256c3fd747b4c4ac7ad46f5121e08"
+    },
+    "atcf/aal032021.dat.gz": {
+      "bytes": 4287,
+      "sha256": "e81e091173ce614f216473506044e83b7da3d39cae825b7526891b683bba2093"
+    },
+    "atcf/aal032022.dat.gz": {
+      "bytes": 989,
+      "sha256": "87e8a58a7ca77e77e5b0d6a39ced1f3a55b75e530fd86b6b0ed0225e86619129"
+    },
+    "atcf/aal032023.dat.gz": {
+      "bytes": 5156,
+      "sha256": "478e7aab188c0d2663f3ba6534dc155fb10686a26b0ca8a340f23d5ea37316d3"
+    },
+    "atcf/aal032024.dat.gz": {
+      "bytes": 1748,
+      "sha256": "c006c41c62b0ce97b3c809ec75d56f270e4aaa7334e51ae4309d884bcf09a3b6"
+    },
+    "atcf/aal032025.dat.gz": {
+      "bytes": 2339,
+      "sha256": "5a9414e40171a54ebb0c0b4d4004516f6f4490b62bd75f40b55d207733299d20"
+    },
+    "atcf/aal042015.dat.gz": {
+      "bytes": 6874,
+      "sha256": "ab35a0d93813bcb506062a04a8a875666d05b87332a88416f48bf49cd0ed44ba"
+    },
+    "atcf/aal042016.dat.gz": {
+      "bytes": 1407,
+      "sha256": "69f868c728ddf096f5fc8c853c6fabf07a31340ea9da0b0edb9df748bcbe3033"
+    },
+    "atcf/aal042017.dat.gz": {
+      "bytes": 2539,
+      "sha256": "77fde3c4bfec3b3aad675c7940d2c69dc870c7189f376d48ab3db66de46222b0"
+    },
+    "atcf/aal042018.dat.gz": {
+      "bytes": 2334,
+      "sha256": "5ec7fd860e86b601d2859cac527fddb95b5d15f865624855b9819dc0d04b01ba"
+    },
+    "atcf/aal042019.dat.gz": {
+      "bytes": 3022,
+      "sha256": "577d5773cd004e6a8d65a21fbf61b6b5a4151ee6e602f92eeba8bb3d5009f5a2"
+    },
+    "atcf/aal042020.dat.gz": {
+      "bytes": 1741,
+      "sha256": "b5ff09c176b422f747c23350271ce558855318b6497d94d8917080c991fa5616"
+    },
+    "atcf/aal042021.dat.gz": {
+      "bytes": 940,
+      "sha256": "9c7daff75d2f324cd019ce3b1d6c6c41396e5be91bface7acfe57b8403341875"
+    },
+    "atcf/aal042022.dat.gz": {
+      "bytes": 1130,
+      "sha256": "78b779b7bd195f189ef7c1fba7e95f56a55a3133f35242db7ed9d839816385fb"
+    },
+    "atcf/aal042023.dat.gz": {
+      "bytes": 4489,
+      "sha256": "7ef468f6911de5d29e7289060508e893af97973c3a8fc5048452d5e41285be95"
+    },
+    "atcf/aal042024.dat.gz": {
+      "bytes": 7645,
+      "sha256": "1a15fd7153b29b924d8a7a03ab251549ac5c661dbaea33a3ec15a6a002485ac5"
+    },
+    "atcf/aal042025.dat.gz": {
+      "bytes": 4043,
+      "sha256": "e5546d5293c5c558ffe26d8cc37e1d9740e3e61a4db0600a19e32f1a6abe3552"
+    },
+    "atcf/aal052015.dat.gz": {
+      "bytes": 5154,
+      "sha256": "1a334184aa968b646d033ae25fe409f57d8a73cbf145f91a9ebdf17fc02d37a5"
+    },
+    "atcf/aal052016.dat.gz": {
+      "bytes": 4240,
+      "sha256": "534b26bd2988e1a4c5b0bfe6951d82f6be2bc98d862f1f41572780a699095ba2"
+    },
+    "atcf/aal052017.dat.gz": {
+      "bytes": 1383,
+      "sha256": "63f8a65121fb9edb3b846c9c113d0e599d2ec5eced196ff54faf1d97f1108394"
+    },
+    "atcf/aal052018.dat.gz": {
+      "bytes": 2772,
+      "sha256": "10b14e145d32aebabe2a17d3c6dcae77e4825643f4df585f5d467668f0cf32a8"
+    },
+    "atcf/aal052019.dat.gz": {
+      "bytes": 19918,
+      "sha256": "17a94ba882fc51ff268dc0d8dd1bdc814348ab28a7f13d1600639b7f8367df15"
+    },
+    "atcf/aal052020.dat.gz": {
+      "bytes": 1810,
+      "sha256": "473cac6c9776000faa7baa16bc43e26058bc11a96bf49aab6d4422164a82559c"
+    },
+    "atcf/aal052021.dat.gz": {
+      "bytes": 10204,
+      "sha256": "70a4a90f761363ee3cc9880089acc26558813daf7d7f4f5d31307fadcc21495c"
+    },
+    "atcf/aal052022.dat.gz": {
+      "bytes": 10341,
+      "sha256": "81edef0c9764d4da37c339ad10cf9952240e25a5225313b5c0f669793338404c"
+    },
+    "atcf/aal052023.dat.gz": {
+      "bytes": 9841,
+      "sha256": "0c843dad108c12f4d90972f4985dbfe2665af5713172f3819e32a68cb68d1590"
+    },
+    "atcf/aal052024.dat.gz": {
+      "bytes": 12206,
+      "sha256": "8cb43afdf9cc76bd5351b2555dd84aea47812719524b9bae9d65b65710d35e97"
+    },
+    "atcf/aal052025.dat.gz": {
+      "bytes": 17864,
+      "sha256": "d4d0a8ca0046f3e3299ebd1c5eb49ac4149aeed46de3758b412d2c35bdceaac8"
+    },
+    "atcf/aal062015.dat.gz": {
+      "bytes": 7354,
+      "sha256": "448bbc17331bf71ee970c4ee6d44bda8619ea9f23e78eb10e1b289c921a3a462"
+    },
+    "atcf/aal062016.dat.gz": {
+      "bytes": 5674,
+      "sha256": "c8066f15a440f2fda3d83bb072634e3c28585d44ada816842eca922fb86cb3dd"
+    },
+    "atcf/aal062017.dat.gz": {
+      "bytes": 1738,
+      "sha256": "0242277fe5e97854ba22f1e3fe28ccdbef7360f447d22c9b2082474e0fefd2bc"
+    },
+    "atcf/aal062018.dat.gz": {
+      "bytes": 20316,
+      "sha256": "e6ea4213cbe10b49f0754aa9db62889a1cad7d71f688827c81e86de14135c418"
+    },
+    "atcf/aal062019.dat.gz": {
+      "bytes": 3040,
+      "sha256": "d8cf74eda63eb3a44b2427237251379c029a20abdc4ff42d0b0a24198d9ce51a"
+    },
+    "atcf/aal062020.dat.gz": {
+      "bytes": 2425,
+      "sha256": "305759c7960a76a980b9eb7afcb13721f9de0e19ceff8cdaac5a248293ade74f"
+    },
+    "atcf/aal062021.dat.gz": {
+      "bytes": 7196,
+      "sha256": "e47e5d51f3645d4c543bf251577ef08e2496f1ac85ee293d6cac4b987217e29d"
+    },
+    "atcf/aal062022.dat.gz": {
+      "bytes": 12449,
+      "sha256": "a787f3f5ead39a4e349110ff4a68647f7f08c8eeb376b71cb1350d3e32db9520"
+    },
+    "atcf/aal062023.dat.gz": {
+      "bytes": 5211,
+      "sha256": "687c5f23dedc53607276fd7b4d8577f543b1e6ba6cbcae2ca6c6920d430d6c1a"
+    },
+    "atcf/aal062024.dat.gz": {
+      "bytes": 5179,
+      "sha256": "bc5ee8ce13cb2cceaa77e5d851eac1852d1d524a40ed24b506bd18167f778667"
+    },
+    "atcf/aal062025.dat.gz": {
+      "bytes": 4030,
+      "sha256": "b060e9bcb26227aad5301c0e3fb4b815a356d0d081586d9c53bcf2c96cb9bfa0"
+    },
+    "atcf/aal072015.dat.gz": {
+      "bytes": 3621,
+      "sha256": "3369e092ea920deda798499a03c2e011f65ef36159fe723ad069f27c5c292a18"
+    },
+    "atcf/aal072016.dat.gz": {
+      "bytes": 13583,
+      "sha256": "e455387a61df82fa9c4b01090107e48ae9d1bb7023118e57d76856bc8025c5be"
+    },
+    "atcf/aal072017.dat.gz": {
+      "bytes": 3973,
+      "sha256": "3821bd5c173dea8ecdbd1e3564ed021ed4b21059fbfb65018a12268c1c8ebdf3"
+    },
+    "atcf/aal072018.dat.gz": {
+      "bytes": 3770,
+      "sha256": "bcda8d8ad4d04083ede1f98cf41df6dd3acad22b7a902be7d239fd86a9c8dd1b"
+    },
+    "atcf/aal072019.dat.gz": {
+      "bytes": 1592,
+      "sha256": "0ddb76a24970b92fec1869bc4efe3a4901efb023edc9ec24b6abce6998e808ab"
+    },
+    "atcf/aal072020.dat.gz": {
+      "bytes": 4196,
+      "sha256": "42ac180292709d6d0b8356e9e2f3ff536cf3a3de7d09eaaa4d9e0b4653ff541a"
+    },
+    "atcf/aal072021.dat.gz": {
+      "bytes": 8438,
+      "sha256": "a3f90372dff21200043391e6249e5b356441cde7819297c1322009b96c275542"
+    },
+    "atcf/aal072022.dat.gz": {
+      "bytes": 14248,
+      "sha256": "03b8cb776ab36a5a255a63432a72125996e7e419026fadc9a130d4f81c3a6e77"
+    },
+    "atcf/aal072023.dat.gz": {
+      "bytes": 2913,
+      "sha256": "e9d464d6eecc00c72c2f30e3a79d277a72a8a9295d454c423e7319ec3c55f3df"
+    },
+    "atcf/aal072024.dat.gz": {
+      "bytes": 6334,
+      "sha256": "ba4df2bb7d5d4e89e7a8328dfb01bfe7f14ba02e4aaae22145df5377731f88eb"
+    },
+    "atcf/aal072025.dat.gz": {
+      "bytes": 13997,
+      "sha256": "582891b78d05d4e4e3f52593b1aa0b9b4b8a92199f69d59187bbe852707b7851"
+    },
+    "atcf/aal082015.dat.gz": {
+      "bytes": 2660,
+      "sha256": "1e269fbf49baf73f348f937b775a47fb954bac4810cadb904c0042caabed0504"
+    },
+    "atcf/aal082016.dat.gz": {
+      "bytes": 2987,
+      "sha256": "beef42bbba22f12b7c3005d0af21eeb20a51ab3b9f693a436bd7b1298d07514e"
+    },
+    "atcf/aal082017.dat.gz": {
+      "bytes": 7481,
+      "sha256": "22211957ed4816182bbbb63650991a27f8b3d681558b6373f4d9e1947f0659ce"
+    },
+    "atcf/aal082018.dat.gz": {
+      "bytes": 10654,
+      "sha256": "7297053ba573354e9ff5713697188f88cb361f266826e61b9836464336bc7ff3"
+    },
+    "atcf/aal082019.dat.gz": {
+      "bytes": 8026,
+      "sha256": "d1ebaacc3ca370eb306f2ce720f6d43d55acf68d0263e6217735ac6f3b598981"
+    },
+    "atcf/aal082020.dat.gz": {
+      "bytes": 3754,
+      "sha256": "ce7eaf1330a412f30ce75cfc78fdcccdee53805c1a0af8e5a186b2a827e9c20c"
+    },
+    "atcf/aal082021.dat.gz": {
+      "bytes": 8904,
+      "sha256": "e330430589784ae463ff58a13523d7464967095dc2130a8e2700c4c6cde69be2"
+    },
+    "atcf/aal082022.dat.gz": {
+      "bytes": 5863,
+      "sha256": "3abc03415c1dd9ad7f0e3aa07e4e56f507fdb7b6dd3cf07b851debc9d1623631"
+    },
+    "atcf/aal082023.dat.gz": {
+      "bytes": 16945,
+      "sha256": "9083825697c386e1fc8ff0f9297d4826c010c239e951fd2476b5adc024d7db60"
+    },
+    "atcf/aal082024.dat.gz": {
+      "bytes": 1297,
+      "sha256": "1b53aa7e2e519f075b5edb1b3432fe6a635b55409454e177b9e92b64dc6a629d"
+    },
+    "atcf/aal082025.dat.gz": {
+      "bytes": 9918,
+      "sha256": "db932d8ebc572d008c8d0940a88d7c475dfa2a9a915c1d89e88fc5709a2925af"
+    },
+    "atcf/aal092015.dat.gz": {
+      "bytes": 2819,
+      "sha256": "ca316be291c605d206488e4ae6ddea6cabc96dad421a7175e2e63f2e05611881"
+    },
+    "atcf/aal092016.dat.gz": {
+      "bytes": 11652,
+      "sha256": "3f2b1c8f4a1f14032edd020bd11f924990eb8f6019065b45726e9e575b788ffb"
+    },
+    "atcf/aal092017.dat.gz": {
+      "bytes": 10907,
+      "sha256": "1bb76cbc7e6d886171fb4379da55b6bb2fa9ea7919a48651ae2e308626ccad7f"
+    },
+    "atcf/aal092018.dat.gz": {
+      "bytes": 8234,
+      "sha256": "b49677b4322e2abcc0863015ef2e9482f3da28359364a521ff11fc932b48c087"
+    },
+    "atcf/aal092019.dat.gz": {
+      "bytes": 9809,
+      "sha256": "137463a9b5b3ce405ff1acb4767328438098093fdcca7aa1a6b64134de444fbb"
+    },
+    "atcf/aal092020.dat.gz": {
+      "bytes": 9946,
+      "sha256": "40afd70d8d3883c4a39e784af14accd54432af1de341102ec899f2eb0f702861"
+    },
+    "atcf/aal092021.dat.gz": {
+      "bytes": 7473,
+      "sha256": "8ea9a6490478be4e6a5c7db91ec7acb8c59da8eebe5973f544309928bcd8d850"
+    },
+    "atcf/aal092022.dat.gz": {
+      "bytes": 10793,
+      "sha256": "a6f0aa7779953e143e0df35e5ad75be132eacd11afa405e7ea055e09cabefdb8"
+    },
+    "atcf/aal092023.dat.gz": {
+      "bytes": 1585,
+      "sha256": "8596e62e41d259e8bc82bed2c92fb68894f99398d955b098bdd12e07df74c38b"
+    },
+    "atcf/aal092024.dat.gz": {
+      "bytes": 5243,
+      "sha256": "3f7316ff1f084f95eed003cf0c8d17ee175bd612d1a5603efba9925f2763bbf1"
+    },
+    "atcf/aal092025.dat.gz": {
+      "bytes": 9623,
+      "sha256": "cea6016b20b7cd2694942cfbdf58ea03f9cda16c25b441bb3e1e480f02a538d4"
+    },
+    "atcf/aal102015.dat.gz": {
+      "bytes": 8784,
+      "sha256": "6ac6c09d9b4703c7b59cdd357c95673818f5abf20280d1c82c8bab4c40993059"
+    },
+    "atcf/aal102016.dat.gz": {
+      "bytes": 4642,
+      "sha256": "d6c86e443b9771828fa74143c10163700588af1e8f92ad6e4262cbb4da8c0828"
+    },
+    "atcf/aal102017.dat.gz": {
+      "bytes": 4782,
+      "sha256": "6c85b8d3a3b32b24486b15bee201f3ae0f47de44f2270460397318d355060ddd"
+    },
+    "atcf/aal102018.dat.gz": {
+      "bytes": 4613,
+      "sha256": "0e0adf241c9f5e517772300b35fc280bec0d99338fd1ecd659e8da74183e4680"
+    },
+    "atcf/aal102019.dat.gz": {
+      "bytes": 9986,
+      "sha256": "d3d30c19395fa9333f9e0f5225372e731a0a8157aab44a375ddee59ce31e1f69"
+    },
+    "atcf/aal102020.dat.gz": {
+      "bytes": 1177,
+      "sha256": "fe105970576b4f5d57e197cd74dc2d7a15a7cc83687b90f57d3d9902244f9d97"
+    },
+    "atcf/aal102021.dat.gz": {
+      "bytes": 4732,
+      "sha256": "458ba3e2cf59fab2dbdf50ca618fdef39cb1aa93d36ce1e32c15afeec4d2d270"
+    },
+    "atcf/aal102022.dat.gz": {
+      "bytes": 1791,
+      "sha256": "b8599b5bc803a5dd99fa32ec16d46fa7d259b86aeb50356a4b44abb39f982942"
+    },
+    "atcf/aal102023.dat.gz": {
+      "bytes": 9794,
+      "sha256": "e55a5a1a37ddd95bffed350aeb3cd7d36bea90ee6aeb10c41ff1fdbc89fdfdd5"
+    },
+    "atcf/aal102024.dat.gz": {
+      "bytes": 6415,
+      "sha256": "d45b50be332f82197bd1c486038b42ad74b7e85947e7815d1ffca4a87a202d8c"
+    },
+    "atcf/aal102025.dat.gz": {
+      "bytes": 6455,
+      "sha256": "1336c8cd0aa5afcc3b952e4f95537425f27184a416fb38516e4d5a49a7f747df"
+    },
+    "atcf/aal112015.dat.gz": {
+      "bytes": 12912,
+      "sha256": "256a80f77ef7f6ff957f41461c9362280f7cb7c0a8d6619eb9f3699b486470e4"
+    },
+    "atcf/aal112016.dat.gz": {
+      "bytes": 4209,
+      "sha256": "cc1fe4c7a17b1720a4bbc401f12acc10ac7e0dd1d069d91d5d94b7317204702e"
+    },
+    "atcf/aal112017.dat.gz": {
+      "bytes": 15145,
+      "sha256": "4bd17e61a942b0ce0fecb1fe04dedc212aab1266b9b279d95d199211afa01bf5"
+    },
+    "atcf/aal112018.dat.gz": {
+      "bytes": 1550,
+      "sha256": "ecfd89b78ce0a3b7f48a24bc21b6ccf9d0730d90d5eb75f1a58d53642e9a7227"
+    },
+    "atcf/aal112019.dat.gz": {
+      "bytes": 1203,
+      "sha256": "2051cf9b0a5df4680bb8726de1d8e980a5f5b4b25965012c28294705710b3ba8"
+    },
+    "atcf/aal112020.dat.gz": {
+      "bytes": 4927,
+      "sha256": "092fb7a1196aa2c8ac3a5d4a8a72a48a7ed3c73d11f9a155bc361660d547adeb"
+    },
+    "atcf/aal112021.dat.gz": {
+      "bytes": 2655,
+      "sha256": "2211edaecd07bd4b89ee49937e868be0f3f3a958bd7bb9e433a33d5f65dfb413"
+    },
+    "atcf/aal112022.dat.gz": {
+      "bytes": 2448,
+      "sha256": "710394af9be6b09829af4ee81fda01bc3c2d5f669c7c861c879b7866606f8d3c"
+    },
+    "atcf/aal112023.dat.gz": {
+      "bytes": 3727,
+      "sha256": "5ee3d8dc930d43ef28cd3748f652ae8b858451a385e4bc9bf448f967c4018f55"
+    },
+    "atcf/aal112024.dat.gz": {
+      "bytes": 3296,
+      "sha256": "be6dc71ca3eed9ef25783a3cd49f7a3fa9abfb09d332eff1c61db0270afdf1df"
+    },
+    "atcf/aal112025.dat.gz": {
+      "bytes": 1016,
+      "sha256": "ec6a04e4d1129da2ab9cd64b0ec9f6716da9eae989853f2f884061778eac7cc7"
+    },
+    "atcf/aal122015.dat.gz": {
+      "bytes": 4007,
+      "sha256": "c8a72ca969e0207162405a0d069b1124a6a1f91d880eaf5a020b178c4fd476a5"
+    },
+    "atcf/aal122016.dat.gz": {
+      "bytes": 10375,
+      "sha256": "5b72f2918de36c046588b84bb45328afa723f8ca2f253e2ce4f939757b703dcd"
+    },
+    "atcf/aal122017.dat.gz": {
+      "bytes": 19189,
+      "sha256": "20b3cb97de38e51da127a0a6c6622c2387cd228cc24a4a6996315a2a9e2d1c9b"
+    },
+    "atcf/aal122018.dat.gz": {
+      "bytes": 4459,
+      "sha256": "f5a68c5920ff104211d352a851253f32cde4608e2c5390491e34d2a59dd864dd"
+    },
+    "atcf/aal122019.dat.gz": {
+      "bytes": 5618,
+      "sha256": "4232f8ec3aeefc51224308bc9981bdc6bb8f9b3fde62f52d3c4718e9d3620949"
+    },
+    "atcf/aal122020.dat.gz": {
+      "bytes": 1701,
+      "sha256": "2e896679b0f49dc89fef4cd2c25028162857b56aedd6e6550c5e04c976740b00"
+    },
+    "atcf/aal122021.dat.gz": {
+      "bytes": 14308,
+      "sha256": "1411a2c02ca6cb6b7941c4bc603b68faaba6af3dd0edf8c1ab96990dd6014dbe"
+    },
+    "atcf/aal122022.dat.gz": {
+      "bytes": 1632,
+      "sha256": "ac6f6968bf04ea60d73b034505ffde745277d736fc314dd3b944c864b86a205c"
+    },
+    "atcf/aal122023.dat.gz": {
+      "bytes": 3265,
+      "sha256": "f4467850e42c7b6351194ae507e2ab8bc5baa7499a290760f4b0ca703ac65526"
+    },
+    "atcf/aal122024.dat.gz": {
+      "bytes": 12281,
+      "sha256": "62866234eaf385d27b39f3feda155e9f4c974fae7d7d1eeb1043819770979daf"
+    },
+    "atcf/aal122025.dat.gz": {
+      "bytes": 2960,
+      "sha256": "f9cd3a08987f95fd274f033512d45b2449040fa2328368238031825e9a64510c"
+    },
+    "atcf/aal132016.dat.gz": {
+      "bytes": 4726,
+      "sha256": "ddf6ada14b9a38b7cbbe2c0fe89a58e5bd2359cd2efba576ee67e4c369edcd0b"
+    },
+    "atcf/aal132017.dat.gz": {
+      "bytes": 3601,
+      "sha256": "46e1bb73ea399403f00a5b7728d877be49cf64be345a24607f9425a00dadcbce"
+    },
+    "atcf/aal132018.dat.gz": {
+      "bytes": 19682,
+      "sha256": "0e108b2458973f7786cf49093488cb4f14e6b98682e2ceac6efef1223ef682d1"
+    },
+    "atcf/aal132019.dat.gz": {
+      "bytes": 13935,
+      "sha256": "6baa58c0d3d88fa593a127ea984b446137e2c1153098b48da444e2d894a7c2fc"
+    },
+    "atcf/aal132020.dat.gz": {
+      "bytes": 11118,
+      "sha256": "d3cb908ffe066af9c3067cb655ab30de76487540f72b4f79a626ee24616b8785"
+    },
+    "atcf/aal132021.dat.gz": {
+      "bytes": 2644,
+      "sha256": "f3c7c9bf7d3a694e41108684630e106aa5eda747bbe945602f3c4e1a4ec6443a"
+    },
+    "atcf/aal132022.dat.gz": {
+      "bytes": 3984,
+      "sha256": "e2d4e44e4582ab7913442ce6faec7f9dd091c1067445f766fb62673d9c71089b"
+    },
+    "atcf/aal132023.dat.gz": {
+      "bytes": 17141,
+      "sha256": "8020b18493c05fe1ecd8198d80928019eef770dd9a0682796afdf66184f95a25"
+    },
+    "atcf/aal132024.dat.gz": {
+      "bytes": 12675,
+      "sha256": "78d1d5670d25129840ac089c0166d7c0b5a846ee2800d94b931ad71364e97735"
+    },
+    "atcf/aal132025.dat.gz": {
+      "bytes": 15763,
+      "sha256": "2584f1924871a7fe75580664920414f5cd9ef73981d3eafd141aaf8840021435"
+    },
+    "atcf/aal142016.dat.gz": {
+      "bytes": 14996,
+      "sha256": "716c1fd54a041775161787776767a3bbbbe709056d23f4ffc94cc7b1b2d232a5"
+    },
+    "atcf/aal142017.dat.gz": {
+      "bytes": 11517,
+      "sha256": "16523fe19d843b97dc9693a5a106761599f12d243f4d87e1ea1792aaaabd4722"
+    },
+    "atcf/aal142018.dat.gz": {
+      "bytes": 7288,
+      "sha256": "d83d2cccb0257f8928b25509201cf1870c34fd35463401b087a7d4f4a6de5fcc"
+    },
+    "atcf/aal142019.dat.gz": {
+      "bytes": 2486,
+      "sha256": "d294f0ec7b488b3b35baca5a0bc0796a48e7c022891d39fe296ef84abde0b58f"
+    },
+    "atcf/aal142020.dat.gz": {
+      "bytes": 5740,
+      "sha256": "55cc120d66462d5e4bbc541722075fcf81bb2496013298fb6ba27b2cfed2949b"
+    },
+    "atcf/aal142021.dat.gz": {
+      "bytes": 4219,
+      "sha256": "dc74b7a6be3096d377654a5f4ee72f2f1ad34e57dfbef7493b622efae0929f75"
+    },
+    "atcf/aal142022.dat.gz": {
+      "bytes": 2966,
+      "sha256": "c0a20313a008393dd869c6c25f9550b6834cdbc558af1fdd5334dd89bc515a0f"
+    },
+    "atcf/aal142023.dat.gz": {
+      "bytes": 13680,
+      "sha256": "c116206f90f9c6bc1b05196a7b0c87da266641ba23230bc99f4923a71db40cac"
+    },
+    "atcf/aal142024.dat.gz": {
+      "bytes": 8249,
+      "sha256": "399521fbdcefc34cd3456eafc43400e265a3fa3a41b616ad3021d503373c07cb"
+    },
+    "atcf/aal152016.dat.gz": {
+      "bytes": 16985,
+      "sha256": "2f54d16904292b54cf54be0d223b8a533f79df3015d72de327611933b1b4a58d"
+    },
+    "atcf/aal152017.dat.gz": {
+      "bytes": 15815,
+      "sha256": "b4767b25a4172d1eaf9d6cd2d1f654148ce73ebafe1eb0fdbb5c52de71696f06"
+    },
+    "atcf/aal152018.dat.gz": {
+      "bytes": 3073,
+      "sha256": "584d77795c6a9637b84e3da6f12fb15f47406553319a5de27bcdd1cd3a0d5836"
+    },
+    "atcf/aal152019.dat.gz": {
+      "bytes": 1607,
+      "sha256": "ed92e5dc7adec148905772d73d2bb53de30bd44bc6f77fc36041a9e80f373fe5"
+    },
+    "atcf/aal152020.dat.gz": {
+      "bytes": 3507,
+      "sha256": "100fcdb3ac13c1c56fcce0711f90f2d7700f3c65b8dc825f97c4e2b5952e42b2"
+    },
+    "atcf/aal152021.dat.gz": {
+      "bytes": 3414,
+      "sha256": "b09bb8e9b6859d927e4d609ad8cb6d4abd7caaaa24d7e17148b1abc08802b085"
+    },
+    "atcf/aal152022.dat.gz": {
+      "bytes": 5345,
+      "sha256": "bee9352f4532ce583f6e3837bb2e766752c97daffc491cdbe39d97702617db00"
+    },
+    "atcf/aal152023.dat.gz": {
+      "bytes": 10780,
+      "sha256": "4248f4704f263fd43a92fda00354457680c53508f11bb1f63a0da4c6dd2f4284"
+    },
+    "atcf/aal152024.dat.gz": {
+      "bytes": 1391,
+      "sha256": "1ea5c01fd0cf09656a0d59f0c6b5888612fe422d70c278e5d509b8d109920202"
+    },
+    "atcf/aal162016.dat.gz": {
+      "bytes": 5111,
+      "sha256": "7c70df542068ddc5f5cd4476fd1b8906938011431ab34bad14b4ba7c13838d47"
+    },
+    "atcf/aal162017.dat.gz": {
+      "bytes": 4299,
+      "sha256": "1f83741583023b225319c5b43e22b38fe0ecba923e5fbdb35f62c9ed6faf2ad4"
+    },
+    "atcf/aal162018.dat.gz": {
+      "bytes": 7151,
+      "sha256": "95d175cc5cbea43a8c768ce85647d1862c99b8ce89429063ced950d56100f9a6"
+    },
+    "atcf/aal162019.dat.gz": {
+      "bytes": 2570,
+      "sha256": "eb6cba64d16ed3edc90d20670bde04533d8b7cbaae87522f07e99022174435db"
+    },
+    "atcf/aal162020.dat.gz": {
+      "bytes": 2760,
+      "sha256": "5580e72a02cbcbb00ae9c3a4ca56f5099a928698842f48fa3e591ef04ded279d"
+    },
+    "atcf/aal162021.dat.gz": {
+      "bytes": 5842,
+      "sha256": "fdbdda83ff0969e7d06874414dbb6c3e2237c66ea249d50ec699af4473fc8d79"
+    },
+    "atcf/aal162022.dat.gz": {
+      "bytes": 3993,
+      "sha256": "dd02da1462f0a789074bd552ddfb296e52ced4d3b00c2057729ef8010b115ad2"
+    },
+    "atcf/aal162023.dat.gz": {
+      "bytes": 2591,
+      "sha256": "2b38b1d8639b61b69cc342398a76ff023412fc656851ee6a79860a5eae26977c"
+    },
+    "atcf/aal162024.dat.gz": {
+      "bytes": 5201,
+      "sha256": "7bd0b4f8a3700850bfd0aacf34b6b0eb689d675b445fc7aebe203d41d182ab74"
+    },
+    "atcf/aal172017.dat.gz": {
+      "bytes": 8532,
+      "sha256": "b17f6a6530dd03acf82ca4f62752d7ee850d6336b55e4108a2ef13a2544445d5"
+    },
+    "atcf/aal172019.dat.gz": {
+      "bytes": 963,
+      "sha256": "0bbabe962c09c84add3ffc56f77cd6ec23c467b7c4336602600fc7799403791b"
+    },
+    "atcf/aal172020.dat.gz": {
+      "bytes": 15130,
+      "sha256": "d9d76e46d7b39b4fea1686f5d367c10057528a6f45b753bf3cd5821419744e81"
+    },
+    "atcf/aal172021.dat.gz": {
+      "bytes": 3876,
+      "sha256": "95b4b61982fd040b90cf91af55d6971b55274f83c033331c4a983c3ce2370b86"
+    },
+    "atcf/aal172022.dat.gz": {
+      "bytes": 4769,
+      "sha256": "25058f085245e45e8390a3fab811f3ea8105d0628c7d15e607fc9f0e672ffd65"
+    },
+    "atcf/aal172023.dat.gz": {
+      "bytes": 14058,
+      "sha256": "c885b616762e6a9d76c2be4ebea50d97db7fbc51c755b0fe788c2480794ee917"
+    },
+    "atcf/aal172024.dat.gz": {
+      "bytes": 2126,
+      "sha256": "b0f8b208dcd36ae024c35164a39eb5a061d8d1f913a8840ed8618c25787374e1"
+    },
+    "atcf/aal182017.dat.gz": {
+      "bytes": 2478,
+      "sha256": "db59371bb8236a7a49b9455b6495e5eb597e7fc108a115d65387524198d8caee"
+    },
+    "atcf/aal182019.dat.gz": {
+      "bytes": 2543,
+      "sha256": "2db9f1c59a886279ae5a78d2132baf3b1fefc393d185f34c59cb50761b7e95da"
+    },
+    "atcf/aal182020.dat.gz": {
+      "bytes": 7149,
+      "sha256": "36db502ef87a49130877b92473cafcff013184b394f65c8e8c86cb133c8e0483"
+    },
+    "atcf/aal182021.dat.gz": {
+      "bytes": 18029,
+      "sha256": "7f4b076884894dcd36d89c0e68e65cd7ee57c8dc3aee06d7531c7da6b2053d6b"
+    },
+    "atcf/aal182023.dat.gz": {
+      "bytes": 3877,
+      "sha256": "63a164f4f648cdc1aa5cc73852bbfe7199d424e05f5b662a5e3cb718ac015d8a"
+    },
+    "atcf/aal182024.dat.gz": {
+      "bytes": 9144,
+      "sha256": "3f2873ef224ff5e9923691b44a6ded47815934013dc89deb41beb48899a41815"
+    },
+    "atcf/aal192017.dat.gz": {
+      "bytes": 3350,
+      "sha256": "062a012287d638d87796377220086492ec68a8738e3a25bc57998c23c8648046"
+    },
+    "atcf/aal192019.dat.gz": {
+      "bytes": 1926,
+      "sha256": "bab9bcf8899ebc995f3fb1ac4c3b204c604c56f3692db987ece37521b6bb489b"
+    },
+    "atcf/aal192020.dat.gz": {
+      "bytes": 6479,
+      "sha256": "ec52d083553899be2911068ec6f83c67b409571cc45b5b1d9a61f89d9eff0ff1"
+    },
+    "atcf/aal192021.dat.gz": {
+      "bytes": 1003,
+      "sha256": "9c8cf656037aeb1f33adf639369f672a9752a0d932ed4471fd337697a015a03f"
+    },
+    "atcf/aal192023.dat.gz": {
+      "bytes": 4287,
+      "sha256": "d2a00b8a3e8e023d43b39543fe8d728653fb2b9ed14f73de2dc2eef6c7e60a12"
+    },
+    "atcf/aal192024.dat.gz": {
+      "bytes": 3902,
+      "sha256": "1f34df28f257b3ddafd96c6d70765ae25f258c0ace84016fac9fa11b214aa937"
+    },
+    "atcf/aal202019.dat.gz": {
+      "bytes": 5484,
+      "sha256": "6ab66b48fce3d39a485d97bff246b49633afe8cb5cef121b75401847b8660a9a"
+    },
+    "atcf/aal202020.dat.gz": {
+      "bytes": 15307,
+      "sha256": "aebfc3c40dbd40f7a53ff1aafdc852259175233e81f34c2161ffbbc225950d44"
+    },
+    "atcf/aal202021.dat.gz": {
+      "bytes": 5191,
+      "sha256": "ffbd68fd959d79684076efe366197ad9b4adcfbc67121e276217f9da0f112609"
+    },
+    "atcf/aal202023.dat.gz": {
+      "bytes": 14852,
+      "sha256": "d28c7a6cad70ef263c3ae6c9979644e6ab350607962e5c2027758dd401db7f33"
+    },
+    "atcf/aal212020.dat.gz": {
+      "bytes": 3136,
+      "sha256": "58b90b1c5f05671ff784aac227ac7e62e5987d00e964e69ae8d02ffe2a7b0979"
+    },
+    "atcf/aal212021.dat.gz": {
+      "bytes": 8066,
+      "sha256": "2c5ae0c07246d3d34e57bcd732266fb2488b00e4883ce14ea0d4e5bbc029c5cb"
+    },
+    "atcf/aal212023.dat.gz": {
+      "bytes": 930,
+      "sha256": "9f3bc2f7b9b75607c6dabeab6a64bd62eb1ce1fb1902bed3f4e7139671bc8abc"
+    },
+    "atcf/aal222020.dat.gz": {
+      "bytes": 6989,
+      "sha256": "e43b03ea466d8b579dca56d6d3aa792e46c1aace332ff8d92e0d39a9ff3da3c5"
+    },
+    "atcf/aal222023.dat.gz": {
+      "bytes": 1425,
+      "sha256": "3f54ff931868dcbdd726d1cafa442ec5992241c238556567adfdfc6d1afec0b4"
+    },
+    "atcf/aal232020.dat.gz": {
+      "bytes": 2694,
+      "sha256": "2046db006e251713649e81c5a698202ec5a7c6f6989dfaac21ce563bb7be1bc5"
+    },
+    "atcf/aal242020.dat.gz": {
+      "bytes": 1391,
+      "sha256": "3d2c596dfff46a03dbddf863386f39659cb594f10aed3b7f782330fcfb4c3c8e"
+    },
+    "atcf/aal252020.dat.gz": {
+      "bytes": 3917,
+      "sha256": "29b4c936ae95c3a8d49fb18f9e33edd54d1cb444f74b224fa6ef50a88e4a08b3"
+    },
+    "atcf/aal262020.dat.gz": {
+      "bytes": 8207,
+      "sha256": "ba088d74ea99c0945b14d2ddada930c1b85d0138250428c0fdfe1c5b9a08aa35"
+    },
+    "atcf/aal272020.dat.gz": {
+      "bytes": 9802,
+      "sha256": "7940dba9b4402b39f092e0d90e3f4fbaf336503cbe75d2da95b0da56b16e98f1"
+    },
+    "atcf/aal282020.dat.gz": {
+      "bytes": 5832,
+      "sha256": "c383dbc39b18db4a9a9e6bbfafdc66c145d122b4cbce11c412394661c66b2b4b"
+    },
+    "atcf/aal292020.dat.gz": {
+      "bytes": 14202,
+      "sha256": "d379f7aa9161b8f0c087992c85a2c6862c87e9ed83ea66d4552fae5ffa452241"
+    },
+    "atcf/aal302020.dat.gz": {
+      "bytes": 5954,
+      "sha256": "3db1515c3101bfbfd5d661af1037aaa52516c489cbaf88222f7766f033f89a23"
+    },
+    "atcf/aal312020.dat.gz": {
+      "bytes": 5605,
+      "sha256": "82afbc714d8ee41efccf4af37e01ced655bad7af835ee6beda7a980ed7f19d73"
+    },
+    "eaglei/aux/DQI.csv": {
+      "bytes": 4338,
+      "sha256": "b9a027fd5c5e299e682b459e5ea8d63d7a77b508c2be13a35fbf84fb3da89bc8"
+    },
+    "eaglei/aux/DQI_processing.R": {
+      "bytes": 7201,
+      "sha256": "0417f070f0bb4a1d05b6e492746f6c7d7a128fd748af672ca41eaaa9999d3909"
+    },
+    "eaglei/aux/MCC.csv": {
+      "bytes": 40584,
+      "sha256": "d7fbe0d60ea71273f68bd744408059491fbc7f85b6254882d17783d7762bf65e"
+    },
+    "eaglei/aux/Uri_Map.R": {
+      "bytes": 2249,
+      "sha256": "cf46075b4d62702d278ceb8eba9afc683624df250c71ecc48268a3762174e467"
+    },
+    "eaglei/aux/coverage_history.csv": {
+      "bytes": 11965,
+      "sha256": "a5f102ee31d7c8ea5676679ec8a89a1e786bbe482d48f85c9a058a388a593267"
+    },
+    "eaglei/county_day_2014.csv.gz": {
+      "bytes": 341937,
+      "sha256": "d29876865c9954ca80780e63bd1353e5329e584e6da139b7f3dfd345f4f83ae8"
+    },
+    "eaglei/county_day_2015.csv.gz": {
+      "bytes": 2424792,
+      "sha256": "6ebe3323c50ae1803151672b21e10ef50ba22530c292c98afdb72bb1e2159117"
+    },
+    "eaglei/county_day_2016.csv.gz": {
+      "bytes": 2486955,
+      "sha256": "8e0cfe80f9091699bbc0770816479961a68de91c948e1d51c9bd8e94aa18e650"
+    },
+    "eaglei/county_day_2017.csv.gz": {
+      "bytes": 2774311,
+      "sha256": "e67c2b8d2e0f0c1153b3bb5510ede5fdae12b81db0e949de9ae50d827661c0c3"
+    },
+    "eaglei/county_day_2018.csv.gz": {
+      "bytes": 3718701,
+      "sha256": "29179e80dbb10ddcbb43b4758c05c85d3dd0a6a0a63028b1b7567266de45e2ad"
+    },
+    "eaglei/county_day_2019.csv.gz": {
+      "bytes": 4049147,
+      "sha256": "ca136631daf2f6be665e90695d09aee9cca149e17002cdd35b00520a5d07ccce"
+    },
+    "eaglei/county_day_2020.csv.gz": {
+      "bytes": 4375486,
+      "sha256": "2c8fe777eb1f578a7c2af678dc66a89e08c805cc90622f8d75592a353629afc0"
+    },
+    "eaglei/county_day_2021.csv.gz": {
+      "bytes": 4198904,
+      "sha256": "55e9e451f670d681a8e3a7784de313b99caa7f485ee23ccb5b3ae7b08716b4a4"
+    },
+    "eaglei/county_day_2022.csv.gz": {
+      "bytes": 4350230,
+      "sha256": "af5cbbebd75bb6468ac14f11058073926187b62544442ff6c66ca93cb2ea7aa2"
+    },
+    "eaglei/county_day_2023.csv.gz": {
+      "bytes": 4411552,
+      "sha256": "9bff7b6d3b6f5be609175913958a906e3c5f936c2c09fe6c337a14f706142e49"
+    },
+    "eaglei/county_day_2024.csv.gz": {
+      "bytes": 4407742,
+      "sha256": "bbac16a8cd8cee219e762e2f54167afe6f02a8880d57801df31063589c8ba490"
+    },
+    "eaglei/county_day_2025.csv.gz": {
+      "bytes": 4423414,
+      "sha256": "6e046c4845b094caa340ae4ddbc2b32d40c8245a2334993800b801d326b3c728"
+    },
+    "eaglei/coverage_2014.csv.gz": {
+      "bytes": 23176,
+      "sha256": "3f754d4e0e0cb3312d27f133f87784c2f54a39d151dd9fad88b9f2f19eae1f34"
+    },
+    "eaglei/coverage_2015.csv.gz": {
+      "bytes": 140377,
+      "sha256": "cd906d3752fe462da0266abaf5c3c622c9a200bab8e17971656b0684b61d96f4"
+    },
+    "eaglei/coverage_2016.csv.gz": {
+      "bytes": 141078,
+      "sha256": "99790f8225c4cd467b1a47e8cb383941c7f62903f711e6887b91b376fbbe43db"
+    },
+    "eaglei/coverage_2017.csv.gz": {
+      "bytes": 143160,
+      "sha256": "ecf7102466639ada6d22d00189439e3187009058a72302c76b5c2abe2aff13be"
+    },
+    "eaglei/coverage_2018.csv.gz": {
+      "bytes": 145452,
+      "sha256": "9c593706cab1d7dade6e6b3e3f66b9a226b54fee60ea74af959178e8a39e1b34"
+    },
+    "eaglei/coverage_2019.csv.gz": {
+      "bytes": 147607,
+      "sha256": "285750adb734303474868bea834801c13cb80bfb4f7f6b1c11b125a9718d0869"
+    },
+    "eaglei/coverage_2020.csv.gz": {
+      "bytes": 148368,
+      "sha256": "17d37aed333a8612744630fd64f2195408dca9e61fea834801ef4559de1b53aa"
+    },
+    "eaglei/coverage_2021.csv.gz": {
+      "bytes": 147630,
+      "sha256": "e764799a19ad7de2c6923195ab47924460630167c3f599a0aa1715bf3abf6997"
+    },
+    "eaglei/coverage_2022.csv.gz": {
+      "bytes": 148365,
+      "sha256": "dd45825a954eb20474ecead29454a833aa02aea510a8af0e29354965a821fd24"
+    },
+    "eaglei/coverage_2023.csv.gz": {
+      "bytes": 148097,
+      "sha256": "6c9278666973a6e5b320dcc6e293dc6a3dde97d4063b2bdc3e69cbbd80f11de0"
+    },
+    "eaglei/coverage_2024.csv.gz": {
+      "bytes": 148810,
+      "sha256": "ce46753e3a7f5d1271d523b2ca0ba7b9378b2cf42820613772e15aea4800a227"
+    },
+    "eaglei/coverage_2025.csv.gz": {
+      "bytes": 149201,
+      "sha256": "4ca9653c2ce77fdcca68174aa9b81ae87afd047e180fb21cb7014e1685c92179"
+    },
+    "eaglei/eaglei_outages_2014.csv.gz": {
+      "bytes": 68,
+      "sha256": "d975a3615b97cbbedae15e1cd0526162f373837f998f4b0b1d14bb571652e258"
+    },
+    "eaglei/eaglei_outages_2015.csv.gz": {
+      "bytes": 218024,
+      "sha256": "15f78d6c25a1dd036e3dabd0347d4bef32f924a084c4175bba11bda84c024381"
+    },
+    "eaglei/eaglei_outages_2016.csv.gz": {
+      "bytes": 758581,
+      "sha256": "bbe7ea41be0350a244911f199bd6d5538a0c698263beac618226df3523eb9f7c"
+    },
+    "eaglei/eaglei_outages_2017.csv.gz": {
+      "bytes": 848366,
+      "sha256": "b98ced3cbc646517a16669816987dc2336f636d355d117e9864ded5bdfe7eee6"
+    },
+    "eaglei/eaglei_outages_2018.csv.gz": {
+      "bytes": 1037880,
+      "sha256": "471d1991ad2c781775e8353d0632396bcf4bbc3cd320e15c5ede669fe4b31a54"
+    },
+    "eaglei/eaglei_outages_2019.csv.gz": {
+      "bytes": 1122502,
+      "sha256": "35e3be0fdb4db5ffef0fb570b114a2f9b7a539bda0cef405aabeccabaf7fb0a8"
+    },
+    "eaglei/eaglei_outages_2020.csv.gz": {
+      "bytes": 1970053,
+      "sha256": "15cd552f63f4a9a1397f733612e12ee8814ac8b4e03f1466d3c5d332b75da271"
+    },
+    "eaglei/eaglei_outages_2021.csv.gz": {
+      "bytes": 1398312,
+      "sha256": "d7a9c5df38978f5c04e04d3d90fa3961ffc3652d70a5653c216724a35123e982"
+    },
+    "eaglei/eaglei_outages_2022.csv.gz": {
+      "bytes": 1283770,
+      "sha256": "9be6dc6eb274f61c18aeb6def789fd1b6c7e9188797bcc0299c7bf39f5456025"
+    },
+    "eaglei/eaglei_outages_2023.csv.gz": {
+      "bytes": 1311005,
+      "sha256": "6ff989f25b29714a4ebb9994789cd9e7da93c93a0d48ed75c9153d11df008a3e"
+    },
+    "eaglei/eaglei_outages_2024.csv.gz": {
+      "bytes": 2154602,
+      "sha256": "3682bdfcf929e309e67b5919d9fb65d4301d94aca929e2f5033d0b4ccbbed416"
+    },
+    "eaglei/eaglei_outages_2025.csv.gz": {
+      "bytes": 98681,
+      "sha256": "9dcf7a9bde80a5a00b83081d4316095c8282081dd924e1a0b8d75d694b412f4f"
+    }
+  }
+}
