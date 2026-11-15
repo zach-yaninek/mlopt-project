@@ -27,7 +27,8 @@ def prescriptiveness_chart(summary):
     labels = MODEL_LABELS
     if has_spo_plus:
         labels = {key: value for key, value in MODEL_LABELS.items() if key != "size_only"}
-        labels |= {"spo_plus": "SPO+ linear*", "size_only": MODEL_LABELS["size_only"]}
+        labels |= {"least_squares": "Least-squares linear*", "spo_plus": "SPO+ linear*",
+                   "size_only": MODEL_LABELS["size_only"]}
     labels = {key: value for key, value in labels.items() if key in summary["models"]}
     values = {
         split: np.array([summary["models"][model][f"{split}_prescriptiveness"] for model in labels])

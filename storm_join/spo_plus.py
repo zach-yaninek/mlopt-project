@@ -31,11 +31,15 @@ from .spo_oracle import CrewGridOracle, marginal_costs
 
 
 STEP = 0.25
-EPOCHS = (50, 100, 200)
-LEARNING_RATES = (0.003, 0.01)
-L2_PENALTIES = (0.0, 0.001, 0.01)
+# SPO+ settings are fixed in advance rather than picked from many checkpoints on few validation storms:
+# Adam at 0.003 without an L2 penalty, trained until the surrogate stops improving.
+TRAINING = {"learning_rate": 0.003, "l2": 0.0}
+MAX_EPOCHS = 600
+PATIENCE = 30
+MIN_IMPROVEMENT = 1e-3
+REPORTED_CHECKPOINTS = (50, 100, 200, 400)
 SEED = 0
-POLICIES = ("knn", "tree", "rf", "ridge", "spo_plus", "size_only", "unconditional")
+POLICIES = ("knn", "tree", "rf", "ridge", "least_squares", "spo_plus", "size_only", "unconditional")
 COSTS = {"budget": FLEET_BUDGET, "step": STEP, "shortage_cost": SHORTAGE_COST, "idle_cost": IDLE_COST}
 
 
@@ -64,18 +68,20 @@ class DecisionBlock:
     objectives: list
     base_losses: list
     oracles: dict
+    labeled: np.ndarray
 
     @classmethod
     def build(cls, rosters, eligible):
         """Create fixed-grid cost labels without changing any forecast roster."""
         observed = {(row["storm_id"], row["fips_code"]): float(row[TARGET]) for row in eligible}
-        features, costs, solutions, objectives, base_losses, sizes = [], [], [], [], [], []
+        features, costs, solutions, objectives, base_losses, sizes, labeled = [], [], [], [], [], [], []
         oracles = {}
         for storm, counties in rosters.items():
             n = len(counties)
             sizes.append(n)
             features.extend(features_for(row) for row in counties)
             peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in counties])
+            labeled.extend(np.isfinite(peak))
             demand = peak / CUSTOMERS_PER_CREW
             cost = marginal_costs(demand, np.isfinite(peak), **COSTS)
             oracle = oracles.setdefault(n, CrewGridOracle(n, budget=FLEET_BUDGET, step=STEP))
@@ -86,7 +92,7 @@ class DecisionBlock:
             objectives.append(objective)
             base_losses.append(float(SHORTAGE_COST * np.nansum(demand)))
         return cls(rosters, eligible, np.asarray(features), np.r_[0, np.cumsum(sizes)],
-                   costs, solutions, objectives, base_losses, oracles)
+                   costs, solutions, objectives, base_losses, oracles, np.array(labeled, dtype=bool))
 
     def allocate(self, costs, reference=None):
         """Solve the deployment problem using predicted coefficients only."""
@@ -155,13 +161,28 @@ def initialize_linear(eligible):
     return model
 
 
-def train_linear(block, eligible, parameters, checkpoints, query=None):
-    """Use full-batch SPO+ updates and optionally score frozen checkpoints."""
+def converged(history):
+    """True once the best surrogate of the last PATIENCE steps improves on the earlier best by under 0.1%."""
+    losses = [row["spo_plus_loss"] for row in history]
+    if len(losses) <= PATIENCE:
+        return False
+    earlier, recent = min(losses[:-PATIENCE]), min(losses[-PATIENCE:])
+    return recent > earlier - MIN_IMPROVEMENT * abs(earlier)
+
+
+def train_linear(block, eligible, parameters, max_epochs=None, query=None, checkpoints=()):
+    """Full-batch SPO+ with Adam until the surrogate stops improving, scoring ``checkpoints`` on ``query``.
+
+    Stops after ``max_epochs`` steps at most (MAX_EPOCHS by default). Returns the model, its scaler, the
+    surrogate after every step, the steps taken, and checkpoint scores.
+    """
+    max_epochs = MAX_EPOCHS if max_epochs is None else max_epochs
     scaler = fit_scaler(block)
     features = torch.as_tensor(scaler.transform(block.features), dtype=torch.float32)
     model = initialize_linear(eligible)
     optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
     groups = loss_groups(block)
+
     def objective_terms():
         prediction = model(features)
         surrogate = sum(
@@ -174,23 +195,59 @@ def train_linear(block, eligible, parameters, checkpoints, query=None):
         history.append({**parameters, "steps": steps, "spo_plus_loss": float(surrogate.detach()),
                         "regularized_objective": float(objective.detach())})
 
-    history, checkpoint_results = [], []
-    for epoch in range(1, max(checkpoints) + 1):
+    history, checkpoint_results, steps = [], [], 0
+    while steps < max_epochs and not converged(history):
         optimizer.zero_grad()
         surrogate, objective = objective_terms()
         if not torch.isfinite(objective):
             raise ValueError("Non-finite SPO+ training objective")
-        record(epoch - 1, surrogate, objective)  # the model these losses describe has taken epoch - 1 steps
+        record(steps, surrogate, objective)  # the model these losses describe has taken `steps` steps
         objective.backward()
         optimizer.step()
-        if epoch == max(checkpoints):
-            with torch.no_grad():
-                record(epoch, *objective_terms())
-        if query is not None and epoch in checkpoints:
-            plan = linear_dispatch(model, scaler, query)
-            loss, _ = mean_scores(query.score(plan))
-            checkpoint_results.append({**parameters, "epochs": epoch, "mean_realized_storm_loss": float(loss[0])})
-    return model, scaler, history, checkpoint_results
+        steps += 1
+        if query is not None and steps in checkpoints:
+            loss, _ = mean_scores(query.score(linear_dispatch(model, scaler, query)))
+            checkpoint_results.append({**parameters, "epochs": steps, "mean_realized_storm_loss": float(loss[0])})
+    with torch.no_grad():
+        record(steps, *objective_terms())
+    return model, scaler, history, steps, checkpoint_results
+
+
+def least_squares_costs(block):
+    """Storm-weighted least squares of every marginal crew cost on standardized features, labeled rows only.
+
+    Squared error on the cost curve is minimized by E[c | x], which is all the linear decision needs, so this
+    is the consistent estimate-then-optimize comparator for SPO+ with the same features and outputs.
+    """
+    scaler = fit_scaler(block)
+    rows = block.labeled
+    design = np.column_stack([np.ones(int(rows.sum())), scaler.transform(block.features[rows])])
+    storms = np.array([storm for storm, counties in block.rosters.items() for _ in counties])[rows]
+    root = np.sqrt(storm_weights(storms.tolist()))[:, None]
+    coefficients, *_ = np.linalg.lstsq(root * design, root * np.vstack(block.costs)[rows], rcond=None)
+    return scaler, coefficients
+
+
+def least_squares_dispatch(scaler, coefficients, block):
+    """Allocate with the least-squares cost predictions."""
+    design = np.column_stack([np.ones(len(block.features)), scaler.transform(block.features)])
+    return block.allocate(design @ coefficients)
+
+
+def fleet_regimes(scores, names):
+    """P by policy over storms where the fleet binds (scored demand above it) and where it is slack."""
+    regimes = {}
+    for regime, keep in (("binding", lambda score: score["continuous_oracle_loss"] > 0),
+                         ("slack", lambda score: score["continuous_oracle_loss"] == 0)):
+        chosen = [score for score in scores if score["scored_counties"] and keep(score)]
+        if not chosen:
+            regimes[regime] = {"storms": 0}
+            continue
+        losses = np.mean([score["losses"] for score in chosen], axis=0)
+        oracle = float(np.mean([score["oracle_loss"] for score in chosen]))
+        regimes[regime] = {"storms": len(chosen), **{
+            name: prescriptiveness(losses[i], losses[-1], oracle) for i, name in enumerate(names)}}
+    return regimes
 
 
 def linear_dispatch(model, scaler, block):
@@ -272,23 +329,13 @@ def run(input_path, output_dir):
     validation_plans["unconditional"] = unconditional_grid_dispatch(prior, crews, validation)
     selected["size_only"] = None
 
-    spo_candidates, history = [], []
-    for learning_rate in LEARNING_RATES:
-        for l2 in L2_PENALTIES:
-            parameters = {"learning_rate": learning_rate, "l2": l2}
-            _, _, curve, scores = train_linear(train, eligible["train"], parameters, EPOCHS, query=validation)
-            history.extend(curve)
-            spo_candidates.extend(scores)
-            print(f"SPO+ validation {parameters}: " + ", ".join(
-                f'{score["epochs"]} epochs = {score["mean_realized_storm_loss"]:.4f}' for score in scores
-            ), flush=True)
-    minimum = min(score["mean_realized_storm_loss"] for score in spo_candidates)
-    chosen = next(score for score in spo_candidates if score["mean_realized_storm_loss"] <= minimum + 1e-8)
-    selected["spo_plus"] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs")}
-    training_parameters = {key: chosen[key] for key in ("learning_rate", "l2")}
-
-    # Reproduce the selected validation checkpoint, then refit with its fixed epoch count.
-    model, scaler, _, _ = train_linear(train, eligible["train"], training_parameters, (chosen["epochs"],))
+    scaler_ls, coefficients = least_squares_costs(train)
+    validation_plans["least_squares"] = least_squares_dispatch(scaler_ls, coefficients, validation)
+    selected["least_squares"] = None
+    print(f"Training SPO+ with {TRAINING} until the surrogate stops improving", flush=True)
+    model, scaler, history, steps, checkpoints = train_linear(
+        train, eligible["train"], TRAINING, query=validation, checkpoints=REPORTED_CHECKPOINTS)
+    selected["spo_plus"] = {**TRAINING, "epochs": steps}
     validation_plans["spo_plus"] = linear_dispatch(model, scaler, validation)
     validation_scores = validation.score(np.array([validation_plans[name] for name in POLICIES]))
     validation_losses, validation_oracle = mean_scores(validation_scores)
@@ -298,10 +345,9 @@ def run(input_path, output_dir):
         {storm: rows for split in ("train", "validation") for storm, rows in rosters[split].items()
          if storm in refit_storms}, train_validation_rows,
     )
-    print(f"Refitting SPO+ on {len(refit.rosters)} storms with {selected['spo_plus']}", flush=True)
-    model, scaler, final_history, _ = train_linear(
-        refit, train_validation_rows, training_parameters, (chosen["epochs"],),
-    )
+    print(f"Refitting SPO+ on {len(refit.rosters)} storms until the surrogate stops improving", flush=True)
+    model, scaler, final_history, refit_steps, _ = train_linear(refit, train_validation_rows, TRAINING)
+    scaler_ls, coefficients = least_squares_costs(refit)
 
     # Test outcomes are used only after all settings and refit epochs are fixed.
     (fit_x, fractions, prior, crews), (query_x, customers) = forecast_design(train_validation_rows, rosters["test"])
@@ -313,6 +359,7 @@ def run(input_path, output_dir):
     }
     ridge_fraction, _ = ridge_fraction_forecast(fit_x, fractions, prior, None, query_x, selected["ridge"])
     test_plans["ridge"] = ridge_dispatch(ridge_fraction * customers, test)
+    test_plans["least_squares"] = least_squares_dispatch(scaler_ls, coefficients, test)
     test_plans["spo_plus"] = linear_dispatch(model, scaler, test)
     test_plans["size_only"] = size_only_grid_dispatch(prior, fractions, customers, test)
     test_plans["unconditional"] = unconditional_grid_dispatch(prior, crews, test)
@@ -324,26 +371,32 @@ def run(input_path, output_dir):
         "splits": audit,
         "environment": recorded_environment(("torch", "pyepo", "numpy", "scikit-learn", "scipy")),
         "seed": SEED,
-        "plot_subtitle": "Common quarter-crew grid · validation selection and held-out test",
+        "plot_subtitle": "Common quarter-crew grid · settings fixed in advance · held-out test",
         "plot_note": "P = 0 matches the covariate-free unconditional policy. "
                      "P = 1 reaches perfect foresight on scored counties.",
         "benchmarks": {
             "validation": {"unconditional_loss": float(validation_losses[-1]), "oracle_loss": validation_oracle},
             "test": {"unconditional_loss": float(test_losses[-1]), "oracle_loss": test_oracle},
         },
+        "by_fleet_regime": {"validation": fleet_regimes(validation_scores, POLICIES),
+                            "test": fleet_regimes(test_scores, POLICIES)},
         "models": {},
         "linear_model": {
             "feature_names": list(FEATURE_NAMES), "feature_mean": scaler.mean_.tolist(),
             "feature_scale": scaler.scale_.tolist(), "coefficients": model.weight.detach().numpy().tolist(),
             "intercepts": model.bias.detach().numpy().tolist(), "training_storms": len(refit.rosters),
-            "selection_candidates": len(spo_candidates), "selection_criterion": "mean realized validation storm loss",
+            "training": TRAINING, "selection_steps": steps, "refit_steps": refit_steps,
+            "stopping_rule": f"stop when the best surrogate of the last {PATIENCE} steps improves by under "
+                             f"{MIN_IMPROVEMENT:.1%}, at most {MAX_EPOCHS} steps",
+            "validation_checkpoints": checkpoints,
         },
     }
     for i, name in enumerate(POLICIES[:-1]):
         report["models"][name] = {
             "parameters": selected[name],
-            "selection_criterion": {"ridge": "storm-balanced validation RMSE in customers out",
-                                    "size_only": None}.get(name, "mean realized validation storm loss"),
+            "selection_criterion": {"ridge": "storm-balanced validation RMSE in customers out", "size_only": None,
+                                    "least_squares": None, "spo_plus": "fixed in advance; trained to convergence"
+                                    }.get(name, "mean realized validation storm loss"),
             "validation_mean_realized_storm_loss": float(validation_losses[i]),
             "validation_prescriptiveness": prescriptiveness(validation_losses[i], validation_losses[-1], validation_oracle),
             "test_mean_realized_storm_loss": float(test_losses[i]),
@@ -352,7 +405,8 @@ def run(input_path, output_dir):
         }
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "spo_plus_summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
-    write_csv(output_dir / "spo_plus_validation.csv", spo_candidates)
+    if checkpoints:
+        write_csv(output_dir / "spo_plus_validation.csv", checkpoints)
     write_csv(output_dir / "spo_plus_cohort_validation.csv", cohort_candidates)
     write_csv(output_dir / "spo_plus_training.csv", [
         *({"phase": "selection", **row} for row in history),

@@ -25,9 +25,11 @@ from .spo_plus import fit_scaler, loss_groups, recorded_environment
 
 
 METHODS = ("mse", "spo_plus")
-LEARNING_RATES = (0.003, 0.01)
-L2_PENALTIES = (0.0, 0.01)
-CHECKPOINTS = (8, 16, 32, 64)
+# Small steps relative to the 1/100 label scale: larger Adam steps sent the SPO+ surrogate far above its
+# starting value, and the old selections fell inside that transient.
+LEARNING_RATES = (1e-4, 3e-4)
+L2_PENALTIES = (0.0,)
+CHECKPOINTS = (64, 128, 256, 512)
 COST_SCALE = SHORTAGE_COST * FLEET_BUDGET
 SEED = 0
 
@@ -197,6 +199,23 @@ def evaluate(query, eligible, plans, prior):
     return scores, means, oracle
 
 
+def trained_checkpoints(method, curve, scored):
+    """Keep SPO+ checkpoints whose training surrogate is below its starting value; keep every MSE checkpoint.
+
+    A checkpoint that has not improved its own objective is not a trained SPO+ model. If none qualify, the
+    last checkpoint is kept so the comparison still runs, and its row is marked.
+    """
+    if method != "spo_plus":
+        return scored
+    loss_after = {row["steps"]: row["training_loss"] for row in curve}
+    start = loss_after[0]
+    kept = [(row, plan) for row, plan in scored if loss_after[row["epochs"]] < start]
+    if kept:
+        return kept
+    row, plan = scored[-1]
+    return [({**row, "surrogate_not_below_start": True}, plan)]
+
+
 def compare(input_path):
     """Tune chronologically on validation and evaluate the frozen refits on test."""
     torch.manual_seed(SEED)
@@ -218,7 +237,7 @@ def compare(input_path):
                     parameters = {"learning_rate": rate, "l2": penalty}
                     _, curve, scored = train_model(method, fitting, scaler, parameters, CHECKPOINTS,
                                                    validation=(query, eligible["validation"]))
-                    candidates.extend(scored)
+                    candidates.extend(trained_checkpoints(method, curve, scored))
                     history.extend({"phase": "selection", **row} for row in curve)
                     print(f"{method} {parameters}: " + ", ".join(
                         f'{row["epochs"]} epochs = {row["mean_realized_storm_loss"]:.5f}' for row, _ in scored

@@ -28,21 +28,21 @@ def test_expected_marginal_costs_match_expected_loss_increments():
 
 
 def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
-    monkeypatch.setattr(spo_plus, "EPOCHS", (3,))
-    monkeypatch.setattr(spo_plus, "LEARNING_RATES", (0.01,))
-    monkeypatch.setattr(spo_plus, "L2_PENALTIES", (0.0,))
+    monkeypatch.setattr(spo_plus, "MAX_EPOCHS", 3)
+    monkeypatch.setattr(spo_plus, "REPORTED_CHECKPOINTS", (2,))
     spo_plus.run(county_storm_csv, tmp_path)
     summary = json.loads((tmp_path / "spo_plus_summary.json").read_text())
-    assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "spo_plus", "size_only"}
+    assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "least_squares", "spo_plus", "size_only"}
+    assert summary["models"]["spo_plus"]["parameters"]["epochs"] == 3
+    assert set(summary["by_fleet_regime"]["test"]) == {"binding", "slack"}
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"] - 1e-9
 
 
 def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
     pytest.importorskip("numba")
-    monkeypatch.setattr(spo_continuous, "CHECKPOINTS", (2,))
-    monkeypatch.setattr(spo_continuous, "LEARNING_RATES", (0.01,))
-    monkeypatch.setattr(spo_continuous, "L2_PENALTIES", (0.0,))
+    monkeypatch.setattr(spo_continuous, "CHECKPOINTS", (2, 4))
+    monkeypatch.setattr(spo_continuous, "LEARNING_RATES", (0.001,))
     report, grid, history, storms = spo_continuous.compare(county_storm_csv)
     assert set(report["models"]) == {"mse", "spo_plus"}
     assert report["benchmarks"]["test"]["unconditional_loss"] >= report["benchmarks"]["test"]["oracle_loss"] - 1e-9
@@ -58,9 +58,8 @@ def test_grid_oracle_ties_survive_rounding_noise():
 
 
 def test_training_history_labels_losses_by_completed_steps(county_storm_csv, tmp_path, monkeypatch):
-    monkeypatch.setattr(spo_plus, "EPOCHS", (3,))
-    monkeypatch.setattr(spo_plus, "LEARNING_RATES", (0.01,))
-    monkeypatch.setattr(spo_plus, "L2_PENALTIES", (0.0,))
+    monkeypatch.setattr(spo_plus, "MAX_EPOCHS", 3)
+    monkeypatch.setattr(spo_plus, "REPORTED_CHECKPOINTS", ())
     spo_plus.run(county_storm_csv, tmp_path)
     import csv
     with (tmp_path / "spo_plus_training.csv").open() as stream:
@@ -92,3 +91,37 @@ def test_untrained_spo_plus_reproduces_the_unconditional_plan(tmp_path):
     per_storm = np.add.reduceat(benchmark, block.offsets[:-1])
     assert np.any(np.isclose(per_storm, spo_plus.FLEET_BUDGET))  # the fleet binds, so ties matter
     assert len(set(np.round(benchmark, 6))) > 1  # and identical counties receive different crews
+
+
+def test_training_stops_once_the_surrogate_plateaus(monkeypatch):
+    monkeypatch.setattr(spo_plus, "PATIENCE", 3)
+    falling = [{"spo_plus_loss": value} for value in (5.0, 4.0, 3.0, 2.0, 1.0)]
+    flat = [{"spo_plus_loss": value} for value in (5.0, 4.0, 3.0, 3.0, 3.0, 2.9999)]
+    assert not spo_plus.converged(falling) and spo_plus.converged(flat)
+
+
+def test_least_squares_costs_solve_the_weighted_normal_equations(county_storm_csv):
+    from storm_join import regression
+    from storm_join.allocation_backtest import forecast_rosters
+
+    eligible, _, _ = regression.load_splits(county_storm_csv)
+    rosters = forecast_rosters(county_storm_csv, regression.SPLIT_YEARS["train"])
+    block = spo_plus.DecisionBlock.build(rosters, eligible["train"])
+    scaler, coefficients = spo_plus.least_squares_costs(block)
+    rows = block.labeled
+    design = np.column_stack([np.ones(int(rows.sum())), scaler.transform(block.features[rows])])
+    storms = [storm for storm, counties in block.rosters.items() for _ in counties]
+    weights = regression.storm_weights(np.array(storms)[rows].tolist())
+    residual = np.vstack(block.costs)[rows] - design @ coefficients
+    np.testing.assert_allclose(design.T @ (weights[:, None] * residual), 0, atol=1e-9)
+    assert coefficients.shape == (design.shape[1], int(spo_plus.FLEET_BUDGET / spo_plus.STEP))
+
+
+def test_unconverged_spo_plus_checkpoints_are_not_selected():
+    curve = [{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 1.5}, {"steps": 4, "training_loss": 0.9}]
+    scored = [({"epochs": 2, "mean_realized_storm_loss": 1.0}, "plan2"), ({"epochs": 4, "mean_realized_storm_loss": 2.0}, "plan4")]
+    assert [plan for _, plan in spo_continuous.trained_checkpoints("spo_plus", curve, scored)] == ["plan4"]
+    assert spo_continuous.trained_checkpoints("mse", curve, scored) == scored
+    stuck = [{"steps": 0, "training_loss": 1.0}, {"steps": 2, "training_loss": 1.5}, {"steps": 4, "training_loss": 1.2}]
+    kept = spo_continuous.trained_checkpoints("spo_plus", stuck, scored)
+    assert len(kept) == 1 and kept[0][0]["surrogate_not_below_start"]
