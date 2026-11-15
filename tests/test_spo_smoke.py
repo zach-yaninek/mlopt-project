@@ -47,6 +47,12 @@ def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
     report, grid, history, storms = spo_continuous.compare(county_storm_csv)
     assert set(report["models"]) == {"mse", "spo_plus"}
     assert report["benchmarks"]["test"]["unconditional_loss"] >= report["benchmarks"]["test"]["oracle_loss"] - 1e-9
+    for split in ("validation", "test"):
+        regimes = report["by_fleet_regime"][split]
+        assert set(regimes) == {"binding", "slack"}
+        scored = [row for row in storms if row["split"] == split and row["scored_counties"]]
+        assert regimes["binding"]["storms"] == sum(row["oracle_loss"] > 0 for row in scored)
+        assert regimes["binding"]["storms"] + regimes["slack"]["storms"] == len(scored)
 
 
 def test_grid_oracle_ties_survive_rounding_noise():

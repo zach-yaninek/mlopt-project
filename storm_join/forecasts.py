@@ -17,6 +17,8 @@ from shapely.geometry.base import BaseGeometry
 
 
 _REGULAR_ISSUE_LEAD = 3
+# NHC's public track forecast ends at 120 hours. Some A-decks also hold unpublished OFCL positions at 144 and 168.
+_PUBLIC_TRACK_HORIZON = 120
 _WIND_THRESHOLDS = (34, 50, 64)
 _BEARINGS = tuple(degree + 0.5 for degree in range(360))
 # These quadrant arcs match the archived Ian forecast shapefile within 3 m.
@@ -86,9 +88,10 @@ def read_forecasts(path: Path) -> list[Forecast]:
     snapshots, up to the horizon published for each threshold and season.
     Irregular cycles without a regular TAU=3 record are excluded. Zero-radius
     entries do not generate footprints. The track keeps every official
-    position and intensity from TAU=3 onward, including hours beyond the
-    wind-radii horizons, because NHC published 120-hour track forecasts in
-    every season.
+    position and intensity from TAU=3 through TAU=120, including hours beyond
+    the wind-radii horizons, because NHC published 120-hour track forecasts in
+    every season. Positions at 144 and 168 hours, which some A-decks carry but
+    NHC did not publish, are dropped.
     """
     storm_id = path.name[1:9].upper()
     horizons = _public_wind_horizons(int(storm_id[4:]))
@@ -137,6 +140,7 @@ def read_forecasts(path: Path) -> list[Forecast]:
                 max_wind_kt=int(position[2]),
             )
             for tau, position in sorted(positions.items())
+            if tau <= _PUBLIC_TRACK_HORIZON
         )
 
         initial_radii = []

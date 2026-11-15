@@ -248,11 +248,15 @@ def least_squares_dispatch(scaler, coefficients, block):
     return block.allocate(design @ coefficients)
 
 
-def fleet_regimes(scores, names):
-    """P by policy over storms where the fleet binds (scored demand above it) and where it is slack."""
+def fleet_regimes(scores, names, oracle_key="continuous_oracle_loss"):
+    """P by policy over storms where the fleet binds (scored demand above it) and where it is slack.
+
+    The continuous perfect-foresight loss under ``oracle_key`` is positive exactly when scored demand exceeds
+    the fleet. The last name is the covariate-free benchmark that P is measured against.
+    """
     regimes = {}
-    for regime, keep in (("binding", lambda score: score["continuous_oracle_loss"] > 0),
-                         ("slack", lambda score: score["continuous_oracle_loss"] == 0)):
+    for regime, keep in (("binding", lambda score: score[oracle_key] > 0),
+                         ("slack", lambda score: score[oracle_key] == 0)):
         chosen = [score for score in scores if score["scored_counties"] and keep(score)]
         if not chosen:
             regimes[regime] = {"storms": 0}

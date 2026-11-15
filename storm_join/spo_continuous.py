@@ -24,7 +24,7 @@ from .regression import (
     storm_weights,
 )
 from .spo_continuous_oracle import ContinuousCrewOracle
-from .spo_plus import fit_scaler, loss_groups, recorded_environment
+from .spo_plus import fit_scaler, fleet_regimes, loss_groups, recorded_environment
 
 
 METHODS = ("mse", "spo_plus")
@@ -303,6 +303,9 @@ def compare(input_path):
         for split, (_, means, oracle) in evaluations.items():
             report["models"][method][f"{split}_mean_realized_storm_loss"] = float(means[i])
             report["models"][method][f"{split}_prescriptiveness"] = prescriptiveness(means[i], means[-1], oracle)
+    # Its perfect-foresight loss is positive exactly when scored demand exceeds the fleet.
+    report["by_fleet_regime"] = {split: fleet_regimes(scores, (*METHODS, "unconditional"), oracle_key="oracle_loss")
+                                 for split, (scores, _, _) in evaluations.items()}
 
     storm_rows = []
     for split, (scores, _, _) in evaluations.items():

@@ -123,6 +123,20 @@ def test_read_forecasts_keeps_track_beyond_radii_horizon(tmp_path):
     assert {(s.tau_hours, s.threshold_kt) for s in forecast.snapshots} == {(12, 34), (72, 34), (72, 50)}
 
 
+def test_read_forecasts_drops_unpublished_track_positions(tmp_path):
+    path = tmp_path / "aal222020.dat.gz"
+    write_adeck(path, [
+        adeck_line("2020091900", "OFCL", 3, "256N", "802W", 30, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 12, "260N", "815W", 40, 34, (40, 40, 0, 30)),
+        adeck_line("2020091900", "OFCL", 120, "290N", "940W", 50, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 144, "295N", "950W", 45, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 168, "300N", "955W", 40, 34, (0, 0, 0, 0)),
+    ])
+    forecast, = forecasts.read_forecasts(path)
+    # NHC's public track ends at 120 hours; the A-deck's 144- and 168-hour positions were never published.
+    assert [point.tau_hours for point in forecast.track] == [3, 12, 120]
+
+
 def test_inconsistent_track_position_is_rejected(tmp_path):
     path = tmp_path / "aal192020.dat.gz"
     write_adeck(path, [
