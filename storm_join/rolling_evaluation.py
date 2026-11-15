@@ -67,7 +67,8 @@ from .joint_scenarios import storm_scenarios
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import RESULTS, TARGET, exclusion_reason, exposure_array, modeling_arrays
 from .risk_allocation import (
-    budgeted_robust_allocation, cvar, integer_expected_loss_allocation, mean_cvar_allocation, scenario_losses,
+    MIP_RELATIVE_GAP, MIP_TIME_LIMIT, budgeted_robust_allocation, cvar, integer_expected_loss_allocation,
+    mean_cvar_allocation, scenario_losses,
 )
 
 
@@ -247,13 +248,16 @@ class Season:
         return per_storm(self.block, budgets, lambda index, rows, budget: self.scenario_storm_plan(
             index, rows, bandwidth, setting, budget))
 
-    def cvar_plan(self, alpha, risk_weight, setting, budgets, integer=False, timings=None, ties=None):
+    def cvar_plan(self, alpha, risk_weight, setting, budgets, integer=False, timings=None, ties=None,
+                  statuses=None):
         def solve(index, rows, budget):
             scenarios = self.scenarios(index, rows, self.choices["bandwidth"], setting.customers_per_crew)
             result = mean_cvar_allocation(scenarios.demand, scenarios.probabilities, budget, alpha, risk_weight,
                                           setting.shortage, setting.idle, integer=integer)
             if timings is not None:
                 timings.append(result.seconds)
+            if statuses is not None:
+                statuses.append(result.status)
             if integer:
                 return result.crews
             reference = self.scenario_storm_plan(index, rows, self.choices["bandwidth"], setting, budget)
@@ -565,9 +569,10 @@ def integer_versions(season, budgets, plans):
     integer_expected = per_storm(block, whole, lambda index, rows, budget: integer_expected_loss_allocation(
         list(season.scenarios(index, rows, bandwidth, PRIMARY.customers_per_crew).marginals()),
         budget, PRIMARY.shortage, PRIMARY.idle))
-    continuous_times, integer_times = [], []
+    continuous_times, integer_times, integer_statuses = [], [], []
     continuous_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, whole, timings=continuous_times)
-    integer_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, whole, integer=True, timings=integer_times)
+    integer_cvar = season.cvar_plan(0.9, 1.0, PRIMARY, whole, integer=True, timings=integer_times,
+                                    statuses=integer_statuses)
     results = storm_losses(block, PRIMARY, whole, {
         "storm_scenarios_full_fleet": plans["storm_scenarios"], "cvar_90_full_fleet": plans["cvar_90"],
         "storm_scenarios": season.scenario_plan(bandwidth, PRIMARY, whole),
@@ -579,8 +584,9 @@ def integer_versions(season, budgets, plans):
         "scored_counties": result["scored_counties"], "fleet": float(budgets[index]), "whole_fleet": result["fleet"],
         **{key: result[key] for key in result if key.endswith("_loss") and key != "oracle_loss"},
         "cvar_90_seconds": continuous, "integer_cvar_90_seconds": integer,
-    } for index, (result, continuous, integer) in enumerate(zip(results, continuous_times, integer_times,
-                                                                 strict=True))]
+        "integer_cvar_90_time_limited": "time limit" in status.lower(), "integer_cvar_90_status": status,
+    } for index, (result, continuous, integer, status) in enumerate(zip(
+        results, continuous_times, integer_times, integer_statuses, strict=True))]
 
 
 def integer_summary(rows):
@@ -596,6 +602,9 @@ def integer_summary(rows):
         "median_cvar_90_seconds": float(np.median([row["cvar_90_seconds"] for row in rows])),
         "median_integer_cvar_90_seconds": float(np.median([row["integer_cvar_90_seconds"] for row in rows])),
         "max_integer_cvar_90_seconds": float(np.max([row["integer_cvar_90_seconds"] for row in rows])),
+        "integer_cvar_90_time_limited": int(sum(row["integer_cvar_90_time_limited"] for row in rows)),
+        "integer_time_limit_seconds": MIP_TIME_LIMIT,
+        "integer_relative_gap": MIP_RELATIVE_GAP,
     }
 
 

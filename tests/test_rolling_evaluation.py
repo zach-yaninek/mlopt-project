@@ -80,6 +80,7 @@ def test_frontier_and_integer_versions(evaluated):
     assert all(later >= earlier - 1e-6 for earlier, later in zip(means, means[1:]))
     integer = summary["integer"]
     assert integer["storms"] == 6 and integer["median_integer_cvar_90_seconds"] >= 0
+    assert integer["integer_cvar_90_time_limited"] == 0 and integer["integer_time_limit_seconds"] > 0
     assert (output / "rolling_integer.csv").exists() and (output / "rolling_frontier.csv").exists()
 
 

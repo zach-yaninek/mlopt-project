@@ -1,16 +1,17 @@
-"""Risk-aware allocation programs against brute force on small synthetic storms."""
+"""Risk-aware allocation programs against brute force on small synthetic storms, and at roster scale."""
 
 from itertools import product
 
 import numpy as np
 import pytest
-from scipy.optimize import OptimizeResult
+from scipy import sparse
+from scipy.optimize import Bounds, LinearConstraint, OptimizeResult, linprog, milp
 
 from storm_join import risk_allocation
 from storm_join.allocation_backtest import expected_loss_dispatch
 from storm_join.risk_allocation import (
-    CVAR_TIE_WEIGHT, budgeted_robust_allocation, cvar, integer_expected_loss_allocation, mean_cvar_allocation,
-    scenario_losses,
+    CVAR_TIE_WEIGHT, MIP_RELATIVE_GAP, MIP_TIME_LIMIT, budgeted_robust_allocation, cvar,
+    integer_expected_loss_allocation, mean_cvar_allocation, scenario_losses,
 )
 
 
@@ -25,10 +26,20 @@ def joint_demand(rng, scenarios, counties):
     return np.round(demand, 2)
 
 
-def plan_losses(plans, demand):
+def roster_storm():
+    """An 80-scenario, 150-county storm whose zero-gap whole-crew program at w = 0.5 ran for over 30 minutes."""
+    rng = np.random.default_rng(5)
+    severity = rng.gamma(1.0, 1.0, (80, 1))
+    demand = np.round(severity * rng.uniform(0, 30, 150) * rng.uniform(0.5, 1.5, (80, 150)), 3)
+    demand[rng.random((80, 150)) < 0.3] = 0
+    probabilities = rng.dirichlet(np.ones(80))
+    return demand, probabilities, float(0.6 * probabilities @ demand.sum(axis=1))
+
+
+def plan_losses(plans, demand, shortage=SHORTAGE, idle=IDLE):
     """Total loss of every plan (rows of ``plans``) in every scenario (rows of ``demand``)."""
     gap = demand[None, :, :] - np.atleast_2d(plans)[:, None, :]
-    return (SHORTAGE * np.maximum(gap, 0) + IDLE * np.maximum(-gap, 0)).sum(axis=2)
+    return (shortage * np.maximum(gap, 0) + idle * np.maximum(-gap, 0)).sum(axis=2)
 
 
 def tail_mean(losses, probabilities, alpha):
@@ -52,11 +63,11 @@ def lattice(counties, budget, per_crew):
     return plans[plans.sum(axis=1) <= budget + 1e-9]
 
 
-def assert_grid_optimal(allocation, plans, demand, probabilities, alpha, weight, tolerance=1e-7, exact_ties=True):
+def assert_grid_optimal(allocation, plans, demand, probabilities, alpha, weight, tolerance=1e-7):
     """Check the plan attains the grid minimum and that its reported objective is exact and near the minimum.
 
-    With ``exact_ties`` a plan for full risk weight must also have the least
-    expected loss among the grid plans with the least CVaR.
+    A plan for full risk weight must also have the least expected loss among
+    the grid plans with the least CVaR.
     """
     losses = plan_losses(plans, demand)
     mean, tail = losses @ probabilities, tail_mean(losses, probabilities, alpha)
@@ -68,15 +79,47 @@ def assert_grid_optimal(allocation, plans, demand, probabilities, alpha, weight,
     best = ((1 - weight) * mean + weight * tail).min()
     slack = CVAR_TIE_WEIGHT * mean.max() if weight == 1 else 0.0  # the tie weight may trade a little CVaR
     assert best - tolerance <= allocation.objective <= best + slack + tolerance
-    if weight == 1 and exact_ties:
+    if weight == 1:
         least_cvar = tail <= tail.min() + 1e-9
         assert chosen_mean <= mean[least_cvar].min() + 1e-2  # 1e-9 of CVaR is worth 1e-3 at weight 1e-6
 
 
-def worst_case(plans, nominal, deviation, gamma):
+def worst_case(plans, nominal, deviation, gamma, shortage=SHORTAGE, idle=IDLE):
     """Enumerate the integral vertices of the deviation set and return each plan's largest total loss."""
     vertices = np.array([xi for xi in product((0, 1), repeat=len(nominal)) if sum(xi) <= gamma], dtype=float)
-    return plan_losses(plans, nominal + deviation * vertices).max(axis=1)
+    return plan_losses(plans, nominal + deviation * vertices, shortage, idle).max(axis=1)
+
+
+def robust_bound(plans, nominal, deviation, gamma, shortage=SHORTAGE, idle=IDLE):
+    """The robust program's value by enumeration: a fractional gamma mixes the worst cases at its neighbors."""
+    whole, part = int(gamma), gamma - int(gamma)
+    return ((1 - part) * worst_case(plans, nominal, deviation, whole, shortage, idle)
+            + part * worst_case(plans, nominal, deviation, whole + 1, shortage, idle))
+
+
+def top_gains_bound(crews, nominal, deviation, gamma):
+    """The robust program's value without enumeration: nominal loss plus the gamma largest deviation gains."""
+    def loss(level):
+        return SHORTAGE * np.maximum(level - crews, 0) + IDLE * np.maximum(crews - level, 0)
+
+    gains = np.sort(np.maximum(loss(nominal + deviation) - loss(nominal), 0))[::-1]
+    whole = min(int(gamma), len(gains))
+    return loss(nominal).sum() + gains[:whole].sum() + (gamma - whole) * (gains[whole] if whole < len(gains) else 0)
+
+
+def robust_branch_and_bound(nominal, deviation, fleet, gamma, shortage=SHORTAGE, idle=IDLE, time_limit=None):
+    """The whole-crew robust program written out independently and solved by HiGHS branch and bound."""
+    counties, peak = len(nominal), nominal + deviation
+    eye, theta = sparse.eye_array(counties), sparse.csr_array(np.ones((counties, 1)))
+    rows = sparse.block_array([[shortage * eye, eye, None], [-idle * eye, eye, None],
+                               [shortage * eye, eye, theta], [-idle * eye, eye, theta]], format="csr")
+    floors = np.concatenate([shortage * nominal, -idle * nominal, shortage * peak, -idle * peak])
+    fleet_row = np.concatenate([np.ones(counties), np.zeros(counties + 1)])[None, :]
+    options = {"mip_rel_gap": 0.0, **({"time_limit": time_limit} if time_limit else {})}
+    return milp(np.concatenate([np.zeros(counties), np.ones(counties), [gamma]]),
+                constraints=[LinearConstraint(rows, floors, np.inf), LinearConstraint(fleet_row, -np.inf, fleet)],
+                integrality=np.concatenate([np.ones(counties), np.zeros(counties + 1)]), bounds=Bounds(0, np.inf),
+                options=options)
 
 
 def marginals(demand, probabilities):
@@ -271,20 +314,59 @@ def test_fractional_gamma_bounds_the_worst_case_from_above():
 
 
 @pytest.mark.parametrize("seed", range(8))
-def test_integer_mean_cvar_matches_enumeration(seed):
+def test_integer_mean_cvar_matches_enumeration(seed, monkeypatch):
+    """At the default gap a whole-crew plan is within it of the enumerated optimum; at zero gap it attains the
+    optimum, with the least expected loss among least-CVaR plans at full risk weight."""
     rng = np.random.default_rng(700 + seed)
     counties, scenarios = int(rng.integers(1, 4)), int(rng.integers(2, 8))
     demand = joint_demand(rng, scenarios, counties)
     probabilities = rng.dirichlet(np.ones(scenarios))
     budget = float(rng.uniform(0, 7))
     plans = lattice(counties, np.floor(budget), 1)
-    for alpha, weight in ((0.0, 0.0), (0.8, 0.5), (0.9, 1.0)):
+    losses = plan_losses(plans, demand)
+    settings = ((0.0, 0.0), (0.8, 0.5), (0.9, 1.0))
+    for alpha, weight in settings:
+        whole = mean_cvar_allocation(demand, probabilities, budget, alpha, weight, integer=True)
+        chosen = scenario_losses(whole, demand)
+        value = scalarized(probabilities @ chosen, tail_mean(chosen, probabilities, alpha)[0], weight)
+        least = scalarized(losses @ probabilities, tail_mean(losses, probabilities, alpha), weight).min()
+        assert_whole_and_feasible(whole.crews, budget)
+        assert value <= least / (1 - MIP_RELATIVE_GAP) + 1e-6
+    monkeypatch.setattr(risk_allocation, "MIP_RELATIVE_GAP", 0.0)
+    for alpha, weight in settings:
         whole = mean_cvar_allocation(demand, probabilities, budget, alpha, weight, integer=True)
         relaxed = mean_cvar_allocation(demand, probabilities, budget, alpha, weight)
         assert_whole_and_feasible(whole.crews, budget)
-        assert_grid_optimal(whole, plans, demand, probabilities, alpha, weight, tolerance=1e-6, exact_ties=False)
+        assert_grid_optimal(whole, plans, demand, probabilities, alpha, weight, tolerance=1e-6)
         slack = CVAR_TIE_WEIGHT * probabilities @ scenario_losses(whole, demand) if weight == 1 else 0.0
         assert whole.objective >= relaxed.objective - slack - 1e-9
+
+
+CVAR_TIES = [  # whole-crew storms where one program with the 1e-6 expected-loss weight missed the least-E tie
+    pytest.param([[2.2, 0.0, 2.4], [0.1, 0.0, 2.2]], [0.4039405827445972, 0.5960594172554028], 6.0, 0.5,
+                 id="spare-fleet"),
+    pytest.param([[0.0, 0.2], [0.0, 2.7]], [0.5797278381365821, 0.4202721618634179], 3.0, 0.8, id="unused-county"),
+    pytest.param([[0.0, 1.5], [0.0, 0.0]], [0.6339510538116542, 0.36604894618834577], 5.0, 0.8, id="idle-scenario"),
+    pytest.param([[2.6, 3.4, 3.2], [3.5, 2.9, 3.7]], [0.41884182938682946, 0.5811581706131704], 4.0, 0.8,
+                 id="short-fleet"),
+    pytest.param([[3.7, 1.4, 0.0], [0.0, 2.4, 0.0], [0.0, 3.6, 0.0], [2.5, 0.0, 3.3], [3.1, 0.0, 3.5],
+                  [0.2, 1.3, 0.6]],
+                 [0.08444981362080871, 0.21422413131793924, 0.3363390695314888, 0.14094346389900053,
+                  0.12396228380598044, 0.1000812378247825], 3.0, 0.9, id="six-scenarios"),
+]
+
+
+@pytest.mark.parametrize("demand, probabilities, budget, alpha", CVAR_TIES)
+def test_whole_crews_at_full_risk_weight_take_the_least_expected_loss_among_cvar_ties(demand, probabilities,
+                                                                                       budget, alpha):
+    demand, probabilities = np.array(demand), np.array(probabilities)
+    losses = plan_losses(lattice(demand.shape[1], budget, 1), demand)
+    mean, tail = losses @ probabilities, tail_mean(losses, probabilities, alpha)
+    ties = tail <= tail.min() + 1e-9
+    assert mean[ties].max() - mean[ties].min() > 0.1  # the least-CVaR plans differ in expected loss
+    allocation = mean_cvar_allocation(demand, probabilities, budget, alpha, risk_weight=1, integer=True)
+    assert allocation.objective == pytest.approx(tail.min(), abs=1e-9)
+    assert probabilities @ scenario_losses(allocation, demand) == pytest.approx(mean[ties].min(), abs=1e-9)
 
 
 @pytest.mark.parametrize("seed", range(6))
@@ -294,12 +376,108 @@ def test_integer_robust_matches_enumeration(seed):
     nominal, deviation = rng.uniform(0, 5, counties), rng.uniform(0, 4, counties)
     budget = float(rng.uniform(0, 8))
     plans = lattice(counties, np.floor(budget), 1)
-    for gamma in range(counties + 1):
+    for gamma in np.arange(0, counties + 1.5, 0.5):
         whole = budgeted_robust_allocation(nominal, deviation, budget, gamma, integer=True)
         relaxed = budgeted_robust_allocation(nominal, deviation, budget, gamma)
         assert_whole_and_feasible(whole.crews, budget)
-        assert whole.objective == pytest.approx(worst_case(plans, nominal, deviation, gamma).min(), abs=1e-6)
+        assert whole.objective == pytest.approx(robust_bound(plans, nominal, deviation, gamma).min(), abs=1e-9)
         assert whole.objective >= relaxed.objective - 1e-9
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_whole_crew_robust_search_matches_branch_and_bound(seed):
+    rng = np.random.default_rng(1100 + seed)
+    counties, scale = int(rng.integers(3, 9)), float(rng.choice([1.0, 6.0, 25.0]))
+    nominal = rng.uniform(0, scale, counties) * (rng.random(counties) > 0.2)
+    deviation = rng.uniform(0, scale, counties) * (rng.random(counties) > 0.2)
+    shortage, idle = [(SHORTAGE, IDLE), (0.0, 1.0), (2.0, 0.0), (9.0, 3.0)][seed % 4]
+    budget = float(rng.uniform(0, 1.2) * (nominal + deviation).sum())
+    for gamma in (0, 0.5, 1, 2.5, counties / 2, counties):
+        allocation = budgeted_robust_allocation(nominal, deviation, budget, gamma, shortage, idle, integer=True)
+        exact = robust_branch_and_bound(nominal, deviation, np.floor(budget), gamma, shortage, idle)
+        rival = robust_bound(np.round(exact.x[:counties]), nominal, deviation, gamma, shortage, idle)[0]
+        assert_whole_and_feasible(allocation.crews, budget)
+        assert allocation.objective == pytest.approx(
+            robust_bound(allocation.crews, nominal, deviation, gamma, shortage, idle)[0], abs=1e-9)
+        assert exact.fun - 1e-6 * max(1.0, exact.fun) <= allocation.objective <= rival + 1e-9
+
+
+def test_whole_crew_robust_ties_go_to_the_county_with_fewer_crews_then_roster_order():
+    for budget, crews in ((8, [4, 4]), (9, [5, 4])):
+        allocation = budgeted_robust_allocation([10.0, 10.0], [5.0, 5.0], budget, 1, integer=True)
+        assert allocation.crews.tolist() == crews  # every split short of nominal demand is optimal
+        assert allocation.objective == pytest.approx(SHORTAGE * (20 - budget) + SHORTAGE * 5)
+
+
+def test_roster_scale_whole_crew_robust_plan_is_fast_and_beats_branch_and_bound():
+    rng = np.random.default_rng(1)
+    nominal, deviation = rng.uniform(0, 30, 150), rng.uniform(0, 30, 150)
+    budget = float(0.8 * (nominal + 0.5 * deviation).sum())
+    allocation = budgeted_robust_allocation(nominal, deviation, budget, 50, integer=True)  # B&B ran for over 4 min
+    assert allocation.seconds < 5 and "Optimal" in allocation.status
+    assert_whole_and_feasible(allocation.crews, budget)
+    assert allocation.objective == pytest.approx(top_gains_bound(allocation.crews, nominal, deviation, 50), abs=1e-9)
+    stopped = robust_branch_and_bound(nominal, deviation, np.floor(budget), 50, time_limit=1.0)
+    rival = top_gains_bound(np.round(stopped.x[:150]), nominal, deviation, 50)
+    assert stopped.mip_dual_bound - 1e-6 <= allocation.objective <= rival + 1e-9
+
+
+def test_roster_scale_whole_crew_cvar_stops_at_the_gap_or_the_time_limit(monkeypatch):
+    demand, probabilities, budget = roster_storm()
+    relaxed = mean_cvar_allocation(demand, probabilities, np.floor(budget), 0.9, 0.5)
+    quick = mean_cvar_allocation(demand, probabilities, budget, 0.9, 0.5, integer=True)
+    assert "Optimal" in quick.status and quick.seconds < 30
+    monkeypatch.setattr(risk_allocation, "MIP_RELATIVE_GAP", 0.0)
+    monkeypatch.setattr(risk_allocation, "MIP_TIME_LIMIT", 1.0)
+    stopped = mean_cvar_allocation(demand, probabilities, budget, 0.9, 0.5, integer=True)
+    assert "Time limit reached" in stopped.status and stopped.seconds < 10
+    for whole in (quick, stopped):
+        assert_whole_and_feasible(whole.crews, budget)
+        assert relaxed.objective - 1e-6 <= whole.objective <= 1.001 * relaxed.objective
+
+
+def test_whole_crew_solves_stop_at_the_gap_and_share_one_time_limit(monkeypatch):
+    options = []
+
+    def recording(cost, **kwargs):
+        options.append(kwargs["options"])
+        return linprog(cost, **kwargs)
+
+    monkeypatch.setattr(risk_allocation, "linprog", recording)
+    demand, probabilities = np.array([[2.2, 0.0, 2.4], [0.1, 0.0, 2.2]]), np.array([0.4, 0.6])
+    mean_cvar_allocation(demand, probabilities, 6.0, 0.5, 1.0)
+    mean_cvar_allocation(demand, probabilities, 6.0, 0.5, 1.0, integer=True)
+    linear, first, second = options
+    assert "time_limit" not in linear and "mip_rel_gap" not in linear
+    assert first["mip_rel_gap"] == second["mip_rel_gap"] == MIP_RELATIVE_GAP > 0
+    assert first["time_limit"] == MIP_TIME_LIMIT and 0 < second["time_limit"] < MIP_TIME_LIMIT
+
+
+def test_time_limited_whole_crew_solves_return_their_best_plan(monkeypatch):
+    calls = []
+
+    def stopped(cost, **_):
+        calls.append(len(cost))
+        solution = np.zeros(len(cost))
+        solution[:2] = [1.0, 2.0]
+        return OptimizeResult(x=solution, status=1, message="Time limit reached. (HiGHS Status 13: Time limit reached)")
+
+    monkeypatch.setattr(risk_allocation, "linprog", stopped)
+    for weight, solves in ((0.5, 1), (1.0, 2)):
+        calls.clear()
+        allocation = mean_cvar_allocation(DEMAND, HALVES, 5.0, 0.5, weight, integer=True)
+        assert allocation.crews.tolist() == [1.0, 2.0] and "Time limit reached" in allocation.status
+        assert len(calls) == solves
+    with pytest.raises(RuntimeError, match="Time limit"):
+        mean_cvar_allocation(DEMAND, HALVES, 5.0, 0.5, 0.5)  # a linear program cut short has no usable plan
+    monkeypatch.setattr(risk_allocation, "MIP_TIME_LIMIT", 0.0)
+    calls.clear()
+    mean_cvar_allocation(DEMAND, HALVES, 5.0, 0.5, 1.0, integer=True)
+    assert len(calls) == 1  # no time is left for the expected-loss tie-break
+    monkeypatch.setattr(risk_allocation, "linprog",
+                        lambda cost, **_: OptimizeResult(x=None, status=1, message="Time limit reached, no plan"))
+    with pytest.raises(RuntimeError, match="no plan"):
+        mean_cvar_allocation(DEMAND, HALVES, 5.0, 0.5, 0.5, integer=True)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -345,7 +523,7 @@ def test_plans_are_repaired_and_scored_from_the_crews_alone(monkeypatch):
     assert allocation.crews[0] == 0 and allocation.crews.sum() <= 5.0 and allocation.status == "sloppy"
     losses = scenario_losses(allocation, demand)
     assert allocation.objective == pytest.approx(0.5 * probabilities @ losses + 0.5 * cvar(losses, probabilities, 0.5))
-    assert budgeted_robust_allocation([3.0, 4.0], [1.0, 2.0], 5.4, 1, integer=True).crews.tolist() == [0, 5]
+    assert mean_cvar_allocation(demand, probabilities, 5.4, 0.5, 0.5, integer=True).crews.tolist() == [0, 5]
 
     monkeypatch.setattr(risk_allocation, "linprog", lambda cost, **_: OptimizeResult(x=None, status=4, message="stuck"))
     with pytest.raises(RuntimeError, match="stuck"):
