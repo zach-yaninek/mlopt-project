@@ -88,15 +88,15 @@
         "k": 5
       },
       "validation_candidates": 6,
-      "validation_mean_realized_storm_loss": 1440.2736756456316,
-      "validation_prescriptiveness": -0.08000444336984895,
+      "validation_mean_realized_storm_loss": 1440.136376759303,
+      "validation_prescriptiveness": -0.07532179940786853,
       "validation_weight_points": {
         "min": 5,
         "median": 5.0,
         "max": 5
       },
-      "test_mean_realized_storm_loss": 2298.968546399941,
-      "test_prescriptiveness": -0.1546189124530756
+      "test_mean_realized_storm_loss": 2298.85155663858,
+      "test_prescriptiveness": -0.1504321097551402
     },
     "tree": {
       "parameters": {
@@ -122,15 +122,15 @@
         "n_estimators": 300
       },
       "validation_candidates": 18,
-      "validation_mean_realized_storm_loss": 1435.6771349522771,
-      "validation_prescriptiveness": 0.07676276792579417,
+      "validation_mean_realized_storm_loss": 1435.6389044617513,
+      "validation_prescriptiveness": 0.07806663702780531,
       "validation_weight_points": {
         "min": 229,
-        "median": 457.5,
-        "max": 716
+        "median": 454.0,
+        "max": 731
       },
-      "test_mean_realized_storm_loss": 2295.71249802601,
-      "test_prescriptiveness": -0.03809220141438832
+      "test_mean_realized_storm_loss": 2295.8045554252612,
+      "test_prescriptiveness": -0.04138673046604562
     },
     "ridge": {
       "parameters": {
@@ -139,10 +139,10 @@
       "selection_criterion": "storm-balanced validation RMSE in customers out",
       "validation_candidates": 10,
       "validation_weight_points": null,
-      "validation_mean_realized_storm_loss": 1433.1744890471552,
-      "validation_prescriptiveness": 0.162116699410322,
-      "test_mean_realized_storm_loss": 2296.946203009801,
-      "test_prescriptiveness": -0.08224375189631908
+      "validation_mean_realized_storm_loss": 1433.165202178665,
+      "validation_prescriptiveness": 0.16243343248678624,
+      "test_mean_realized_storm_loss": 2296.945352614604,
+      "test_prescriptiveness": -0.08221331814840445
     },
     "size_only": {
       "parameters": null,

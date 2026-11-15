@@ -38,7 +38,8 @@ def prescriptiveness_chart(summary):
         raise ValueError("Prescriptiveness scores must be finite")
 
     fig, ax = plt.subplots(figsize=(9.4, 2.65 + 0.65 * len(labels)))
-    fig.subplots_adjust(left=0.165, right=0.945, top=0.718, bottom=0.225)
+    # The SPO+ chart's longest label, "Least-squares linear*", needs a wider margin.
+    fig.subplots_adjust(left=0.215 if has_spo_plus else 0.165, right=0.945, top=0.718, bottom=0.225)
     heading(fig, "Coefficient of prescriptiveness",
             summary.get("plot_subtitle", "Expected-loss allocation for neighbor models · Point-forecast allocation for Ridge"))
     ax.set_facecolor(BACKGROUND)

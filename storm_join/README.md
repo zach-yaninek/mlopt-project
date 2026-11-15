@@ -11,6 +11,20 @@ uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m s
 uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_rolling
 ```
 
+The other charts and the secondary SPO+ experiments follow. The continuous SPO+ experiment takes about an hour.
+
+```bash
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_results
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_feature_correlations
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_tree_diagnostics
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_allocation_example
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_prescriptiveness
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with torch==2.9.1 --with pyepo==1.0.2 --with numba python -m storm_join.spo_plus
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with torch==2.9.1 --with pyepo==1.0.2 --with numba python -m storm_join.spo_continuous
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_prescriptiveness --input storm_join/results/spo_plus_summary.json --output storm_join/results/plots/09_spo_plus_comparison.png
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_spo_training_comparison
+```
+
 ## Inputs and extracts
 
 The raw EAGLE-I annual CSVs are up to 1.5 GB each, too large for GitHub. `extract_inputs.py` needs only the Python standard library, on Python 3.9 or newer, and gives byte-identical output on every version from 3.9 to 3.14. It streams the raw archives once and writes the files the build reads:
