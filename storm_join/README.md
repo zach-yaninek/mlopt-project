@@ -13,18 +13,20 @@ uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matp
 
 ## Inputs and extracts
 
-The raw EAGLE-I annual CSVs are several GB each. `extract_inputs.py` needs only the Python standard library. It streams the raw archives once and writes the files the build reads:
+The raw EAGLE-I annual CSVs are up to 1.5 GB each, too large for GitHub. `extract_inputs.py` needs only the Python standard library, on Python 3.9 or newer, and gives byte-identical output on every version from 3.9 to 3.14. It streams the raw archives once and writes the files the build reads:
 
 - `inputs/eaglei/eaglei_outages_YYYY.csv.gz` holds every quarter-hour record in the YYYY file for each roster county, from 35 days before to 14 days after its decision. A record dated in the neighboring year stays with its file, and the build routes it by its own timestamp.
 - `inputs/eaglei/county_day_YYYY.csv.gz` gives nationwide record counts and daily maxima for every county and day with a record.
 - `inputs/eaglei/coverage_YYYY.csv.gz` counts records nationwide in each quarter hour. It shows collection gaps and where the data ends.
-- `inputs/eaglei/aux/` holds small auxiliary files from the EAGLE-I release, such as modeled customer counts.
+- `inputs/eaglei/aux/` holds small data files from the EAGLE-I release (CSV, text, JSON and R files), such as modeled customer counts. Other files in the outage folder are left out, and a general folder such as Downloads, Desktop or Documents is refused as `--outage-dir`, so personal files never reach a commit.
 - `inputs/atcf/` holds the official-forecast lines of each A-deck. The build reads the raw A-decks in `nhc_data/atcf` when this folder is absent, so only `inputs/eaglei/` has to be committed once those are in the repository.
 - `inputs/eaglei/MANIFEST.json` records sources, parameters, row counts, each file's time range, anomaly counts with examples, and checksums.
 
 ```bash
-python storm_join/extract_inputs.py --outage-dir outage_data --atcf-dir nhc_data/atcf
+python3 storm_join/extract_inputs.py --outage-dir outage_data --atcf-dir nhc_data/atcf
 ```
+
+On a Mac the command is `python3`; `python` does not exist. If macOS asks to install the command line developer tools, accept and rerun. To find the outage folder's path, type the command up to `--outage-dir ` and drag the folder from Finder into Terminal. Avoid a quoted `~`, which the shell does not expand; the extractor expands it anyway. A full extract streams about 12 GB, so prefix the command with `caffeinate -i` to keep the Mac awake. It warns when an annual file ends before its year does, which usually means a download was cut short.
 
 A line whose FIPS code, field count, or timestamp cannot be parsed stops the extractor, because its records would otherwise read as zero customers out. `--max-malformed N` accepts a known number of junk lines. Counts that are not nonnegative integers and timestamps off the quarter-hour grid are reported and later treated as unknown.
 
