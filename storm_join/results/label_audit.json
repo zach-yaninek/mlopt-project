@@ -1,0 +1,222 @@
+{
+  "clean_windows": 807,
+  "min_peak": 100,
+  "runs": [
+    {
+      "hours": 6.25,
+      "placements": 410275,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 290590,
+          "exact_share": 0.9877352971540658,
+          "mean_ratio": 0.9931037538720355,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29745,
+          "exact_share": 0.9607665153807362,
+          "mean_ratio": 0.9809124306315568,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29142,
+          "exact_share": 0.950106375677716,
+          "mean_ratio": 0.9794819749992187,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 21288,
+          "exact_share": 0.9158211198797445,
+          "mean_ratio": 0.9757688914374821,
+          "p5_ratio": 0.843664289632474
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 11464,
+          "exact_share": 0.8867759944173064,
+          "mean_ratio": 0.9698501617812458,
+          "p5_ratio": 0.7411167512690355
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 28046,
+          "exact_share": 0.6723953504956144,
+          "mean_ratio": 0.9381172845739048,
+          "p5_ratio": 0.5640679486772319
+        }
+      ]
+    },
+    {
+      "hours": 12.0,
+      "placements": 391698,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 263629,
+          "exact_share": 0.9694722507766597,
+          "mean_ratio": 0.9820393531431361,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29698,
+          "exact_share": 0.9138325813186073,
+          "mean_ratio": 0.9550201320560298,
+          "p5_ratio": 0.6083916083916084
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29546,
+          "exact_share": 0.8976511202870101,
+          "mean_ratio": 0.9528962558710494,
+          "p5_ratio": 0.5567685589519651
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 21877,
+          "exact_share": 0.8480138958723774,
+          "mean_ratio": 0.9466641911643051,
+          "p5_ratio": 0.5353836822529184
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 12132,
+          "exact_share": 0.8034948895483021,
+          "mean_ratio": 0.9287765083725225,
+          "p5_ratio": 0.44184852639045497
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 34816,
+          "exact_share": 0.5288373161764706,
+          "mean_ratio": 0.8754066364204405,
+          "p5_ratio": 0.31960355102208543
+        }
+      ]
+    },
+    {
+      "hours": 15.5,
+      "placements": 380386,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 248152,
+          "exact_share": 0.9555353170637352,
+          "mean_ratio": 0.9732499943326377,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29322,
+          "exact_share": 0.8819998635836573,
+          "mean_ratio": 0.9364404900102709,
+          "p5_ratio": 0.35080558880063856
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29547,
+          "exact_share": 0.8686499475412055,
+          "mean_ratio": 0.9362291780398813,
+          "p5_ratio": 0.3778580024067389
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 22327,
+          "exact_share": 0.8067362386348368,
+          "mean_ratio": 0.92241608216124,
+          "p5_ratio": 0.343936922240348
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 12476,
+          "exact_share": 0.7572138505931388,
+          "mean_ratio": 0.9007916844898206,
+          "p5_ratio": 0.3031316388331273
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 38562,
+          "exact_share": 0.47168196670297186,
+          "mean_ratio": 0.8434839656696813,
+          "p5_ratio": 0.23128803773473525
+        }
+      ]
+    },
+    {
+      "hours": 24.0,
+      "placements": 352883,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 212405,
+          "exact_share": 0.911471010569431,
+          "mean_ratio": 0.9445098229697201,
+          "p5_ratio": 0.3821138211382114
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 28428,
+          "exact_share": 0.79682003658365,
+          "mean_ratio": 0.881476744327172,
+          "p5_ratio": 0.1384608914316854
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29652,
+          "exact_share": 0.7870969917712127,
+          "mean_ratio": 0.8785519009202694,
+          "p5_ratio": 0.1546434494195688
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 22732,
+          "exact_share": 0.7339873306352279,
+          "mean_ratio": 0.8709675763947199,
+          "p5_ratio": 0.15432098765432098
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 13098,
+          "exact_share": 0.6741487249961826,
+          "mean_ratio": 0.8472180525444062,
+          "p5_ratio": 0.17464114832535885
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 46568,
+          "exact_share": 0.3722942793334479,
+          "mean_ratio": 0.7808219415837612,
+          "p5_ratio": 0.12212065813528336
+        }
+      ]
+    }
+  ]
+}

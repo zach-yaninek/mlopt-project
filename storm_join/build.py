@@ -358,7 +358,7 @@ def write_roster(decisions, counties):
 
 def outcome_columns(summary, tracked):
     """Withhold outcome labels for untracked counties; feed gaps arrive without a peak."""
-    labels = ("peak_customers_out", "first_peak_utc", "intervals_at_peak", "peak_in_final_6h",
+    labels = ("peak_censored", "peak_customers_out", "first_peak_utc", "intervals_at_peak", "peak_in_final_6h",
               "background_peak_customers_out", "baseline_median_customers_out")
     values = {key: ("" if value is None else value) for key, value in summary.items()}
     if not tracked:
@@ -504,6 +504,8 @@ def main():
           f"{lapsed} of them had records earlier in the year", flush=True)
     feed_gaps = Counter(row["feed_gap"] for row in county_rows if row["county_tracked"] and row["feed_gap"])
     print(f"Feed gaps among tracked rows: {dict(feed_gaps)}", flush=True)
+    censored = Counter(row["storm_id"] for row in county_rows if row["peak_censored"] == 1)
+    print(f"Lower-bound (censored) peaks by storm: {dict(sorted(censored.items()))}", flush=True)
     by_kind = Counter("roster window" if key in roster_overlaps else "best-track exposure"
                       for key in exposure_overlaps if roster_overlaps.get(key) or exposure_overlaps[key])
     print(f"Rows overlapping another storm: {dict(by_kind)}", flush=True)

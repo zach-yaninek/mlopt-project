@@ -264,3 +264,54 @@ def test_prior_record_days(extract):
     assert outages.prior_record_days(days, "12071", ISSUE) == 7
     assert outages.prior_record_days(days, "12087", ISSUE) == 0
     assert outages.prior_record_days(days, "12051", ISSUE, outages.RECENT_LOOKBACK_DAYS) == 28
+
+
+def outage_with_blank_run(fips, blank_start, blank_hours, tail=3, peak=5_000):
+    """A 5,000-customer outage peaking at +10 h and restored to a few customers by +30 h, with blank counts."""
+    records = every(fips, 2)
+    for moment in quarter_hours(ISSUE, 96 * 4):
+        hours = (moment - ISSUE).total_seconds() / 3600
+        if blank_start <= hours < blank_start + blank_hours:
+            count = ""
+        elif hours < 10:
+            count = int(100 + (peak - 100) * hours / 10)
+        elif hours < 30:
+            count = int(peak - (peak - tail) * (hours - 10) / 20)
+        else:
+            count = tail
+        records.append((fips, moment, count))
+    return sorted(records, key=lambda record: record[1])
+
+
+@pytest.mark.parametrize("blank_start, blank_hours, feed_gap, censored, peak", [
+    (40, 12, "", 0, 5_000),  # half a day of blank counts after restoration: the peak cannot hide there
+    (40, 23.75, "", 0, 5_000),
+    (40, 24, "unknown_run_during_outage", 0, None),  # a day or more could hold a whole new outage
+    (8, 6.5, "", 1, 3_897),  # blank near the height for 6-12 hours: the largest count is a lower bound
+    (5, 12, "unknown_run_during_outage", 0, None),  # blank near the height for 12 hours
+    (8, 5.75, "", 0, 4_063),  # under 6 hours never counts, even when it covers the peak at +10 h
+])
+def test_unknown_runs_withhold_or_censor_only_where_they_could_hide_the_peak(tmp_path, blank_start, blank_hours,
+                                                                             feed_gap, censored, peak):
+    write_extract(tmp_path, 2022, outage_with_blank_run("12086", blank_start, blank_hours))
+    summary = outages.summarize_outages(tmp_path, [window("12086")])["AL092022", "12086"]
+    assert summary["feed_gap"] == feed_gap and summary["peak_censored"] == censored
+    assert summary["missing_count_intervals"] == int(blank_hours * 4)
+    assert summary["peak_customers_out"] == peak
+
+
+def test_an_unknown_run_bordered_by_the_background_counts_its_border(tmp_path):
+    records = [("12086", moment, 800) for moment in quarter_hours(ISSUE - timedelta(days=3), 3 * 96)]
+    records += [("12086", moment, "") for moment in quarter_hours(ISSUE, 8 * 4)]  # blank from issue
+    records += [("12086", moment, 300) for moment in quarter_hours(ISSUE + timedelta(hours=8), 88 * 4)]
+    write_extract(tmp_path, 2022, records)
+    summary = outages.summarize_outages(tmp_path, [window("12086")])["AL092022", "12086"]
+    # 800 out just before issue and at most 300 after: even 8 hours could hide a peak far above the label.
+    assert summary["feed_gap"] == "unknown_run_during_outage" and summary["peak_censored"] == 0
+
+
+def test_window_series_reads_the_raw_states(tmp_path):
+    write_extract(tmp_path, 2022, outage_with_blank_run("12086", 40, 2))
+    series = outages.window_series(tmp_path, [window("12086")])["AL092022", "12086"]
+    assert len(series) == 96 * 4 and series[40] == 5_000
+    assert series[160:168] == [outages.UNAVAILABLE] * 8 and series[168] == 3

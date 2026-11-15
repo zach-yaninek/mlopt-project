@@ -44,10 +44,17 @@ The extract follows the forecast rosters in `results/roster.csv`, which the buil
 - A county's own feed can fail. A silence is a run of absent quarter hours, joined across collection gaps and counted from its start even if that was before the decision. `feed_gap` withholds the label when:
   - unknown slots exceed a quarter of the window (`unknown_share`);
   - no record reports a positive count but some counts are blank or conflicting (`unknown_counts_only`);
-  - unknown slots run for at least 6 hours next to a positive count, where they could hide the peak (`unknown_run_during_outage`);
+  - unknown slots run where they could hide much of the peak: for 12 hours or more next to a count at least half the window's largest reported count, or above all of them, or for a day or more next to any positive count (`unknown_run_during_outage`);
   - the window has no records and its silence outlasts every quiet spell that ended in the 28 days before it (`no_window_records`);
   - a silence of at least 12 hours inside the window begins right after at least 1,000 customers out, or after at least 100 when the feed later returns and the silence outlasts every earlier quiet spell (`absent_run_after_outage`);
   - the window ends in a silence of at least 12 hours that outlasts every earlier quiet spell (`silent_until_window_end`).
+
+  A run of 6 to 12 hours next to a count at least half the window's largest keeps that largest count as a lower-bound label, flagged `peak_censored`. The tiers come from measuring on clean windows how often hiding a stretch changes the recorded peak (`python -m storm_join.label_audit` reproduces the rates):
+  - Hiding 6¼ hours where the neighboring counts are under half the window's largest leaves the recorded peak exact in 95–99% of placements, so such runs are ignored. Next to counts of half to nine tenths of the peak it stays exact in 89–92%, and next to counts above nine tenths in 67%, while averaging 94–98% of the true peak.
+  - Hiding 12 hours next to counts above half the peak leaves it exact in only 53–85% of placements, so the label is withheld.
+  - Stretches of 12–15½ hours bordered by counts under half the peak stay exact in 87–97% of placements, but day-long ones only in 79–91%, so a day or more next to any outage withholds the label.
+
+  A nationwide collection gap of 6¼ hours, from 21:45 UTC on 14 September 2018, falls during Florence's height. It censors 36 Florence rows, which hold 98% of that storm's largest reported counts. Withholding them would leave Florence represented only by its least-affected counties. The models use the lower bounds; setting `STORM_JOIN_EXCLUDE_CENSORED=1` drops them (reason `censored_peak`) as a sensitivity check.
 
   Restoration brings counts down gradually, so a large count that vanishes at once means the feed stopped, and a county silent for longer than ever before has more likely lost its feed than all its outages. These rules also withhold some genuinely quiet windows, more often long ones; the build prints withheld rows by window rule. Utility-level gaps inside a county that keeps reporting cannot be detected in county totals.
 - Each outcome window starts at issue. It ends 72 hours after the county's last exposure to the HURDAT2 best track, and lasts at least 96 and at most 240 hours. Exposure means the interpolated 34-knot footprint covers part of the county or the center passes within 100 km. The best track only bounds the outcome. It is never a predictor. Storms missing from HURDAT2, such as potential cyclones that never formed, use 96 hours (`no_best_track_96h`).

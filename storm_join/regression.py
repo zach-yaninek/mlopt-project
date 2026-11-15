@@ -11,6 +11,7 @@ fitting scales and coefficients and when measuring forecast error.
 import argparse
 import csv
 import json
+import os
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,11 +48,14 @@ MODELS = {
     "lasso": (Lasso, ({},)),
     "elastic_net": (ElasticNet, tuple({"l1_ratio": ratio} for ratio in (0.1, 0.25, 0.5, 0.75, 0.9))),
 }
+# Set STORM_JOIN_EXCLUDE_CENSORED=1 to drop lower-bound (censored) peaks as a sensitivity check.
+EXCLUDE_CENSORED = os.environ.get("STORM_JOIN_EXCLUDE_CENSORED", "") == "1"
 EXCLUSIONS = (
     "at_or_after_conus_landfall",
     "overlapping_outage_window",
     "untracked_county",
     "feed_gap",
+    "censored_peak",
     "unknown_outcome",
     "no_clean_baseline",
     "missing_customers",
@@ -197,6 +201,7 @@ def exclusion_reason(row):
         flags["overlapping_outage_window"] == "1",
         flags["county_tracked"] == "0",
         bool(row["feed_gap"]),
+        EXCLUDE_CENSORED and row.get("peak_censored") == "1",
         not row["peak_customers_out"],
         not row["background_peak_customers_out"],
         not _positive(row[EXPOSURE]),
