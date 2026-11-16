@@ -313,8 +313,8 @@ def overlapping_windows(windows):
 def restoration_end(maxima, first_contact, tail_end, stop):
     """Return when another storm's background exclusion ends for a county.
 
-    Restoration can outlast any fixed tail: Laura's left tens of thousands of
-    Calcasieu Parish customers out for four weeks. The exclusion therefore runs
+    Restoration can outlast any fixed tail: Laura left more than 10,000
+    Calcasieu Parish customers out for over three weeks. The exclusion therefore runs
     to ``tail_end`` at least, and on until the first UTC day whose largest
     reported customers out is back within the county's pre-storm range: at most
     the 0.9 quantile of its daily maxima over the 28 days before the storm's
