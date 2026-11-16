@@ -43,7 +43,8 @@ as long as the window. Each of the 28 days before the decision gives a daily
 maximum. Treating them as independent draws, the median of the largest of D
 draws is the 0.5^(1/D) quantile of the daily maxima, where D is the window
 length in days. Days skip time inside other storms' outcome windows and
-best-track exposure periods for the county.
+best-track exposure periods for the county; the build extends each exposure
+period until the county's outages are back within their pre-storm range.
 
 Each extract file is streamed once. Records are routed by their own
 timestamps, so a record filed with the neighboring year still counts.
@@ -433,6 +434,36 @@ def read_county_days(eaglei_dir, fips_codes, years):
                     fields = line.split(b",", 3)
                     days[fips.decode()][date.fromisoformat(fields[1].decode())] += int(fields[2])
     return {fips: dict(by_date) for fips, by_date in days.items()}
+
+
+def read_county_day_maxima(eaglei_dir, fips_codes, years):
+    """Largest reported customers out per county and UTC date over the years' county-day files.
+
+    Returns ``{fips: {date: maximum}}``. A date whose records hold no valid
+    count maps to None, since its level is unknown. A date can appear in two
+    files when a record was filed with the neighboring year; the larger known
+    maximum is kept. A date without records is absent: nothing was out.
+    """
+    wanted = {fips.encode("ascii") for fips in fips_codes}
+    maxima = defaultdict(dict)
+    for year in sorted(years):
+        path = Path(eaglei_dir) / f"county_day_{year}.csv.gz"
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {path.name} in {eaglei_dir}; run storm_join/extract_inputs.py")
+        with gzip.open(path, "rb") as stream:
+            if stream.readline().strip() != DAY_HEADER.strip():
+                raise ValueError(f"Unrecognized header in {path.name}")
+            for line in stream:
+                fips = line[:5]
+                if fips not in wanted:
+                    continue
+                fields = line.rstrip(b"\r\n").split(b",")
+                day, value = date.fromisoformat(fields[1].decode()), fields[5]
+                known = int(value) if value else None
+                by_date = maxima[fips.decode()]
+                previous = by_date.get(day)
+                by_date[day] = known if previous is None else previous if known is None else max(previous, known)
+    return {fips: dict(by_date) for fips, by_date in maxima.items()}
 
 
 def read_coverage(eaglei_dir, years):

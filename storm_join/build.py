@@ -26,8 +26,8 @@ from shapely.geometry.base import BaseGeometry
 
 from .forecasts import read_forecasts, wind_polygon
 from .outages import (
-    BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, extract_years, prior_record_days,
-    read_county_days, read_coverage, summarize_outages,
+    BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, _quantile, extract_years,
+    prior_record_days, read_county_day_maxima, read_county_days, read_coverage, summarize_outages,
 )
 from .tracks import (
     MAX_WINDOW, POST_EXPOSURE, exposure_records, forecast_track_features, outcome_window_end, read_best_tracks,
@@ -59,6 +59,10 @@ CUSTOMER_FILE = re.compile(r"mcc", re.IGNORECASE)
 STRONG_CONTACT_KT = 34
 HURRICANE_KT = 64
 HURRICANE_TAIL = timedelta(days=14)
+# Another storm's background exclusion lasts until the county's daily maximum is back within its pre-storm range.
+RESTORATION_REFERENCE_DAYS = 28
+RESTORATION_QUANTILE = 0.9
+RESTORATION_LIMIT = timedelta(days=60)
 
 
 @dataclass(frozen=True)
@@ -306,7 +310,37 @@ def overlapping_windows(windows):
     return overlaps
 
 
-def exposure_periods(storm_id, index, issue, end, exposures):
+def restoration_end(maxima, first_contact, tail_end, stop):
+    """Return when another storm's background exclusion ends for a county.
+
+    Restoration can outlast any fixed tail: Laura's left tens of thousands of
+    Calcasieu Parish customers out for four weeks. The exclusion therefore runs
+    to ``tail_end`` at least, and on until the first UTC day whose largest
+    reported customers out is back within the county's pre-storm range: at most
+    the 0.9 quantile of its daily maxima over the 28 days before the storm's
+    first contact. ``maxima`` maps dates to daily maxima, None where no count
+    was valid; a date without records counts as zero, and an unknown day cannot
+    end the exclusion. If no day before ``stop`` qualifies, it runs to ``stop``,
+    the decision or 60 days after the last contact, so a county whose ordinary
+    level rose for good cannot lose every later background.
+    """
+    first_day = first_contact.date()
+    reference = [maxima.get(first_day - timedelta(days=offset), 0)
+                 for offset in range(1, RESTORATION_REFERENCE_DAYS + 1)]
+    reference = [value for value in reference if value is not None]
+    if not reference:
+        return tail_end
+    threshold = _quantile(reference, RESTORATION_QUANTILE)
+    day = tail_end.date()
+    while (start := datetime.combine(day, datetime.min.time(), UTC)) < stop:
+        value = maxima.get(day, 0)
+        if value is not None and value <= threshold:
+            return max(tail_end, start)
+        day += timedelta(days=1)
+    return max(tail_end, stop)
+
+
+def exposure_periods(storm_id, index, issue, end, exposures, maxima=None):
     """Other storms' background exclusions for a county, and the storms overlapping its outcome window.
 
     ``exposures`` maps storm IDs to ``exposure_records`` results. Another
@@ -315,8 +349,11 @@ def exposure_periods(storm_id, index, issue, end, exposures):
     knots, comes within 72 hours of the window. The background skips every
     contact from first exposure to 72 hours after the last, or 14 days after
     it when a hurricane's footprint covered the county, since restoration
-    can outlast three days. It also skips the storm's own exposure before issue.
+    can outlast three days, and on while the county's outages stay above
+    their pre-storm range (``restoration_end`` with the county's daily
+    ``maxima``). It also skips the storm's own exposure before issue.
     """
+    maxima = maxima or {}
     periods, overlapping = [], set()
     for other_id, records in exposures.items():
         hits = records.get(index)
@@ -329,6 +366,8 @@ def exposure_periods(storm_id, index, issue, end, exposures):
             continue
         severe = any(hit.footprint and hit.max_wind_kt >= HURRICANE_KT for hit in hits)
         low, high = hits[0].time, hits[-1].time + (HURRICANE_TAIL if severe else POST_EXPOSURE)
+        if low < issue:
+            high = restoration_end(maxima, low, high, min(issue, hits[-1].time + RESTORATION_LIMIT))
         if high > issue - BASELINE_LOOKBACK and low < issue:
             periods.append((low, high))
         strong = [hit.time for hit in hits if hit.footprint or hit.max_wind_kt >= STRONG_CONTACT_KT]
@@ -443,7 +482,7 @@ def main():
         print(f"WARNING: no HURDAT2 track for {missing_tracks}; their windows use the 96-hour minimum", flush=True)
 
     screens = {row["storm_id"]: row for row in storm_rows}
-    county_rows, windows, exclusions, exposure_overlaps = [], [], {}, {}
+    county_rows, windows, exclusions, exposure_overlaps, pending = [], [], {}, {}, {}
     for storm_id, decision, roster in decisions:
         issue, screen = decision.issued_utc, screens[storm_id]
         landfall = landfalls.get(storm_id)
@@ -458,7 +497,7 @@ def main():
                 rule = "no_best_track_96h"
             key = (storm_id, county.fips)
             windows.append(OutageWindow(storm_id, county.fips, issue, end))
-            exclusions[key], exposure_overlaps[key] = exposure_periods(storm_id, index, issue, end, exposures)
+            pending[key] = (storm_id, index, issue, end)
             county_rows.append({
                 "storm_id": storm_id,
                 "storm_name": screen["storm_name"],
@@ -492,6 +531,10 @@ def main():
         raise FileNotFoundError(f"No EAGLE-I extracts in {EAGLEI}; run storm_join/extract_inputs.py "
                                 "--roster storm_join/results/roster.csv, which this build has just written")
     county_days = read_county_days(EAGLEI, roster_fips, years)
+    maxima = read_county_day_maxima(EAGLEI, roster_fips, years)
+    for key, (storm_id, index, issue, end) in pending.items():
+        exclusions[key], exposure_overlaps[key] = exposure_periods(
+            storm_id, index, issue, end, exposures, maxima.get(key[1], {}))
     coverage = read_coverage(EAGLEI, years)
     data_start = datetime.fromtimestamp(min(coverage) * 900, UTC).date() if coverage else None
     print(f"Joining {len(windows):,} county–storm windows to EAGLE-I extracts for {years[0]}–{years[-1]}", flush=True)

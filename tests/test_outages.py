@@ -238,6 +238,20 @@ def test_records_filed_with_the_neighboring_year_still_count(tmp_path):
     assert summary["AL302022", "12086"]["max_reported_customers_out"] == 9_000
 
 
+def test_county_day_maxima_keep_the_larger_known_value(tmp_path):
+    header = "fips_code,date,records,zero_records,blank_records,max_customers_out,max_total_customers\n"
+    files = {2022: ["12086,2022-12-30,4,0,0,250,", "12086,2022-12-31,2,0,2,,", "12087,2022-12-31,1,0,0,9,"],
+             2023: ["12086,2022-12-31,1,0,0,7,", "12086,2023-01-01,3,1,0,0,"]}
+    for year, lines in files.items():
+        with gzip.open(tmp_path / f"county_day_{year}.csv.gz", "wt") as stream:
+            stream.write(header + "\n".join(lines) + "\n")
+    maxima = outages.read_county_day_maxima(tmp_path, {"12086"}, [2022, 2023])
+    day = datetime(2022, 12, 31).date()
+    assert set(maxima) == {"12086"}
+    assert maxima["12086"][day] == 7  # a blank-only day in one file takes the other file's known count
+    assert maxima["12086"][day - timedelta(days=1)] == 250 and maxima["12086"][day + timedelta(days=1)] == 0
+
+
 def test_invalid_counts_and_off_grid_records_are_unknown(tmp_path):
     lines = [HEADER, *(f"12086,County,State,4,{ISSUE - timedelta(days=2 + 5 * i):%Y-%m-%d %H:%M:%S}" for i in range(5)),
              "12086,County,State,-3,2022-09-26 05:00:00", "12086,County,State,None,2022-09-26 05:15:00",
