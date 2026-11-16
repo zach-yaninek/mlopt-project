@@ -27,8 +27,8 @@ import numpy as np
 
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    ALPHAS, RESULTS, SPLIT_YEARS, TARGET, errors, exposure_array, features_for, fraction_out,
-    load_splits, modeling_arrays, prepare_fit,
+    ALPHAS, RESULTS, SPLIT_YEARS, capped_excess, errors, exposure_array, features_for, fraction_out,
+    guard_output_dir, load_splits, modeling_arrays, prepare_fit,
 )
 
 
@@ -213,7 +213,7 @@ def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, que
 
 def score_allocations(rosters, eligible, plans):
     """Evaluate eligible outcomes and construct a perfect-foresight dispatch."""
-    observed = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible}
+    observed = {(row["storm_id"], row["fips_code"]): capped_excess(row) for row in eligible}
     scores = []
     oracle_plan = np.zeros(plans.shape[1])
     offset = 0
@@ -263,10 +263,11 @@ def decision_rows(rosters, eligible, forecasts, dispatch):
     fields = ("storm_id", "storm_name", "fips_code", "county", "state_fips", "decision_issued_utc",
               "max_overlapping_forecast_wind_kt", "customers_served")
     for i, row in enumerate(row for counties in rosters.values() for row in counties):
+        is_scored = (row["storm_id"], row["fips_code"]) in scored
         yield {
             **{field: row[field] for field in fields},
-            "observed_excess_customers_out": row[TARGET],
-            "scored": (row["storm_id"], row["fips_code"]) in scored,
+            "observed_excess_customers_out": capped_excess(row) if is_scored else "",
+            "scored": is_scored,
             "fleet_budget": FLEET_BUDGET,
             **{f"{name}_forecast_customers_out": forecast[i] for name, forecast in forecasts.items()},
             **{f"{name}_crews": plan[i] for name, plan in dispatch.items()},
@@ -420,6 +421,7 @@ def main():
     parser.add_argument("--solver", choices=("python", "julia"), default="python")
     parser.add_argument("--julia", default="julia", help="Julia executable with JuMP and Gurobi installed")
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     run(args.input, args.output_dir, args.solver, args.julia)
 
 

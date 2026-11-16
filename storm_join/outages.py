@@ -17,8 +17,11 @@ reason in ``feed_gap``, when:
 - unknown slots exceed a quarter of the window (``unknown_share``);
 - no record reports a positive count but some counts are blank or conflicting
   (``unknown_counts_only``);
-- unknown slots run for at least 6 hours next to a positive count, where they
-  could hide the peak (``unknown_run_during_outage``);
+- unknown slots run where they could hide much of the peak: for a day or
+  more, for 12 hours or more next to a count of at least a tenth of the
+  window's largest reported count, or next to a count above all of them
+  (``unknown_run_during_outage``). Known stretches of up to 2 hours do not
+  split a run when shorter than the unknown time on both sides;
 - the window has no records at all and its silence outlasts every quiet spell
   that ended in the 28 days before it (``no_window_records``);
 - a silence of at least 12 hours inside the window starts right after a
@@ -27,6 +30,9 @@ reason in ``feed_gap``, when:
   earlier quiet spell (``absent_run_after_outage``);
 - the window ends in a silence of at least 12 hours that outlasts every
   earlier quiet spell (``silent_until_window_end``).
+
+A run of 6 to 12 hours next to a count at least half the window's largest
+keeps that largest count as a lower-bound label and sets ``peak_censored``.
 
 Restoration takes counts down gradually, so a large count that vanishes at once
 means the feed stopped, and a busy county that falls silent for longer than
@@ -37,7 +43,8 @@ as long as the window. Each of the 28 days before the decision gives a daily
 maximum. Treating them as independent draws, the median of the largest of D
 draws is the 0.5^(1/D) quantile of the daily maxima, where D is the window
 length in days. Days skip time inside other storms' outcome windows and
-best-track exposure periods for the county.
+best-track exposure periods for the county; the build extends each exposure
+period until the county's outages are back within their pre-storm range.
 
 Each extract file is streamed once. Records are routed by their own
 timestamps, so a record filed with the neighboring year still counts.
@@ -82,6 +89,11 @@ GAP_RUN_SLOTS = 48
 GAP_PRIOR_COUNT = 100
 GAP_ABRUPT_COUNT = 1_000
 CENSOR_RUN_SLOTS = 24
+CENSOR_WITHHOLD_SLOTS = 48
+CENSOR_LONG_RUN_SLOTS = 96
+CENSOR_BORDER_SHARE = 0.5
+CENSOR_SMALL_SHARE = 0.1
+CENSOR_MERGE_SLOTS = 8
 COVERAGE_REFERENCE_SLOTS = 7 * 96
 COVERAGE_GAP_RATIO = 0.2
 UNKNOWN = (UNAVAILABLE, CONFLICT, GAP)
@@ -192,6 +204,49 @@ def _unknown_runs(values):
         yield start, len(values)
 
 
+def _merged_unknown_runs(values):
+    """Yield ``(start, stop, border)`` for unknown runs, joining runs split by a few known slots.
+
+    A known stretch of at most ``CENSOR_MERGE_SLOTS`` that is shorter than the unknown runs on both sides
+    does not split them, so one surviving count cannot reset a run's length, while scattered blank slots stay
+    apart. A joined run's length is the unknown time it holds.
+    ``border`` is the largest count next to or inside the joined run, with absent slots as zero.
+    """
+    runs = []
+    for start, stop in _unknown_runs(values):
+        gap = start - runs[-1][1] if runs else None
+        if gap is not None and gap <= CENSOR_MERGE_SLOTS and gap < min(runs[-1][2], stop - start):
+            runs[-1][1:] = [stop, runs[-1][2] + stop - start]
+        else:
+            runs.append([start, stop, stop - start])
+    for start, stop, _ in runs:
+        neighbors = [values[start - 1] if start > 0 else ABSENT, values[stop] if stop < len(values) else ABSENT]
+        inside = [value for value in values[start:stop] if value not in UNKNOWN]
+        yield start, stop, max(0, *neighbors, *inside)
+
+
+def _censoring(series, offset, top):
+    """Return ``(withheld, censored)`` from the unknown runs that reach the window at ``offset``.
+
+    The share of a run is its border over the window's largest reported count (or the border, if larger).
+    Runs under 6 hours never count. A run withholds the label if it lasts a day or more, if its border
+    exceeds every reported count, or if it lasts 12 hours or more next to at least a tenth of the peak. A
+    6-12 hour run next to at least half the peak leaves the largest reported count as a lower bound.
+    """
+    withheld = censored = False
+    for start, stop, border in _merged_unknown_runs(series):
+        length = sum(1 for value in series[max(start, offset):stop] if value in UNKNOWN)
+        if stop <= offset or length < CENSOR_RUN_SLOTS:
+            continue
+        share = border / max(top, border) if border > 0 else 0.0
+        if (length >= CENSOR_LONG_RUN_SLOTS or border > top
+                or (length >= CENSOR_WITHHOLD_SLOTS and share >= CENSOR_SMALL_SHARE)):
+            withheld = True
+        elif share >= CENSOR_BORDER_SHARE:
+            censored = True
+    return withheld, censored
+
+
 def _preceding_count(values, start):
     """Return the last reported count before ``start``, skipping unknown slots, or ABSENT."""
     position = start - 1
@@ -244,17 +299,16 @@ def _summarize(outcome, baseline, periods):
             run_after_outage = True
         if terminal and outlasts:
             silent_end = True
-    censored = any(
-        stop - max(start, offset) >= CENSOR_RUN_SLOTS
-        and ((start > 0 and series[start - 1] > 0) or (stop < len(series) and series[stop] > 0))
-        for start, stop in _unknown_runs(series) if stop > offset
-    )
+    # An unknown run can hide the peak when the outage around it is near its height, or when it is long
+    # enough to hold a whole outage; one bordered only by small counts cannot. A short run near the height
+    # leaves the largest reported count as a lower bound. See _censoring for the tiers.
+    withheld, censored = _censoring(series, offset, max(reported, default=0))
     feed_gap = ""
     if unknown > MAX_UNKNOWN_SHARE * len(window):
         feed_gap = "unknown_share"
     elif max(reported, default=0) == 0 and blank + conflicts:
         feed_gap = "unknown_counts_only"
-    elif censored:
+    elif withheld:
         feed_gap = "unknown_run_during_outage"
     elif not reported and not blank and not conflicts and silent_end:
         feed_gap = "no_window_records"
@@ -297,6 +351,7 @@ def _summarize(outcome, baseline, periods):
         "longest_absent_run_hours": longest / 4,
         "max_reported_customers_out": max(reported, default=None),
         "feed_gap": feed_gap,
+        "peak_censored": int(censored and not feed_gap),
         "peak_customers_out": peak,
         "first_peak_utc": first_peak,
         "intervals_at_peak": at_peak,
@@ -381,6 +436,36 @@ def read_county_days(eaglei_dir, fips_codes, years):
     return {fips: dict(by_date) for fips, by_date in days.items()}
 
 
+def read_county_day_maxima(eaglei_dir, fips_codes, years):
+    """Largest reported customers out per county and UTC date over the years' county-day files.
+
+    Returns ``{fips: {date: maximum}}``. A date whose records hold no valid
+    count maps to None, since its level is unknown. A date can appear in two
+    files when a record was filed with the neighboring year; the larger known
+    maximum is kept. A date without records is absent: nothing was out.
+    """
+    wanted = {fips.encode("ascii") for fips in fips_codes}
+    maxima = defaultdict(dict)
+    for year in sorted(years):
+        path = Path(eaglei_dir) / f"county_day_{year}.csv.gz"
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing {path.name} in {eaglei_dir}; run storm_join/extract_inputs.py")
+        with gzip.open(path, "rb") as stream:
+            if stream.readline().strip() != DAY_HEADER.strip():
+                raise ValueError(f"Unrecognized header in {path.name}")
+            for line in stream:
+                fips = line[:5]
+                if fips not in wanted:
+                    continue
+                fields = line.rstrip(b"\r\n").split(b",")
+                day, value = date.fromisoformat(fields[1].decode()), fields[5]
+                known = int(value) if value else None
+                by_date = maxima[fips.decode()]
+                previous = by_date.get(day)
+                by_date[day] = known if previous is None else previous if known is None else max(previous, known)
+    return {fips: dict(by_date) for fips, by_date in maxima.items()}
+
+
 def read_coverage(eaglei_dir, years):
     """Sum nationwide records per quarter-hour slot number over the years' coverage files."""
     coverage = defaultdict(int)
@@ -435,6 +520,31 @@ def prior_record_days(county_days, fips_code, issue, lookback_days=TRACKING_LOOK
     """Count days with any EAGLE-I record in the ``lookback_days`` before the decision date."""
     first = issue.date() - timedelta(days=lookback_days)
     return sum(1 for day in county_days.get(fips_code, {}) if first <= day < issue.date())
+
+
+def window_series(eaglei_dir, windows):
+    """Return each window's quarter-hour states keyed by ``(storm_id, fips_code)``.
+
+    The states are the raw counts and ``ABSENT``, ``UNAVAILABLE`` and
+    ``CONFLICT`` markers, before nationwide collection gaps are marked, so a
+    caller should keep to windows the build found free of unknown slots.
+    """
+    by_day, states = defaultdict(dict), {}
+    for window in windows:
+        key = (window.storm_id, window.fips_code)
+        states[key] = state = _SlotCounts(window.start, window.end)
+        fips, day = window.fips_code.encode("ascii"), window.start.replace(hour=0, minute=0)
+        while day < window.end:
+            by_day[day.strftime("%Y-%m-%d").encode("ascii")].setdefault(fips, []).append(state)
+            day += DAY
+    if not by_day:
+        return {}
+    required = {int(day[:4]) for day in by_day}
+    tallies = defaultdict(int)
+    for year, path in sorted(extract_years(eaglei_dir).items()):
+        if min(required) - 1 <= year <= max(required) + 1:
+            _scan_extract(path, by_day, tallies)
+    return {key: state.counts for key, state in states.items()}
 
 
 def summarize_outages(eaglei_dir: Path, windows: Iterable[OutageWindow], county_days=None, exclusions=None,

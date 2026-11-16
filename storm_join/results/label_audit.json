@@ -1,0 +1,445 @@
+{
+  "clean_windows": 807,
+  "storms": 45,
+  "min_peak": 100,
+  "runs": [
+    {
+      "hours": 6.25,
+      "placements": 410275,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 96585,
+          "exact_share": 0.9888595537609359,
+          "storm_balanced_exact_share": 0.9832343011648362,
+          "mean_ratio": 0.9917157338630309,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 194005,
+          "exact_share": 0.9871755882580346,
+          "storm_balanced_exact_share": 0.9841880750177889,
+          "mean_ratio": 0.9937947768486065,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29745,
+          "exact_share": 0.9607665153807362,
+          "storm_balanced_exact_share": 0.9127340484191506,
+          "mean_ratio": 0.9809124306315568,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29142,
+          "exact_share": 0.950106375677716,
+          "storm_balanced_exact_share": 0.8445916998788907,
+          "mean_ratio": 0.9794819749992187,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 21288,
+          "exact_share": 0.9158211198797445,
+          "storm_balanced_exact_share": 0.792902298169616,
+          "mean_ratio": 0.9757688914374821,
+          "p5_ratio": 0.843664289632474
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 11464,
+          "exact_share": 0.8867759944173064,
+          "storm_balanced_exact_share": 0.7265281250212341,
+          "mean_ratio": 0.9698501617812458,
+          "p5_ratio": 0.7411167512690355
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 28046,
+          "exact_share": 0.6723953504956144,
+          "storm_balanced_exact_share": 0.571769536884633,
+          "mean_ratio": 0.9381172845739048,
+          "p5_ratio": 0.5640679486772319
+        }
+      ]
+    },
+    {
+      "hours": 11.75,
+      "placements": 392506,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 82643,
+          "exact_share": 0.9674382585336931,
+          "storm_balanced_exact_share": 0.9597651219661111,
+          "mean_ratio": 0.9756848361426113,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 182087,
+          "exact_share": 0.9717662436088244,
+          "storm_balanced_exact_share": 0.9636935517479194,
+          "mean_ratio": 0.9857574503013316,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29726,
+          "exact_share": 0.9158985399986543,
+          "storm_balanced_exact_share": 0.8493793768643731,
+          "mean_ratio": 0.956308285310336,
+          "p5_ratio": 0.6189967982924226
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29560,
+          "exact_share": 0.900169147496617,
+          "storm_balanced_exact_share": 0.752450189963622,
+          "mean_ratio": 0.9542460233765259,
+          "p5_ratio": 0.5638354700854701
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 21841,
+          "exact_share": 0.8506478641087862,
+          "storm_balanced_exact_share": 0.682233673179177,
+          "mean_ratio": 0.9481932743141516,
+          "p5_ratio": 0.5542737283691662
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 12105,
+          "exact_share": 0.806608839322594,
+          "storm_balanced_exact_share": 0.6341176486297075,
+          "mean_ratio": 0.9303556776257889,
+          "p5_ratio": 0.4521262002743484
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 34544,
+          "exact_share": 0.5335224641037517,
+          "storm_balanced_exact_share": 0.4659502694773346,
+          "mean_ratio": 0.8777913899615146,
+          "p5_ratio": 0.32686187141947803
+        }
+      ]
+    },
+    {
+      "hours": 12.0,
+      "placements": 391698,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 82190,
+          "exact_share": 0.9661394330210488,
+          "storm_balanced_exact_share": 0.9598627637635448,
+          "mean_ratio": 0.9747579302522814,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 181439,
+          "exact_share": 0.970981982925391,
+          "storm_balanced_exact_share": 0.9624588672676105,
+          "mean_ratio": 0.9853377627871449,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29698,
+          "exact_share": 0.9138325813186073,
+          "storm_balanced_exact_share": 0.8450230010923052,
+          "mean_ratio": 0.9550201320560298,
+          "p5_ratio": 0.6083916083916084
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29546,
+          "exact_share": 0.8976511202870101,
+          "storm_balanced_exact_share": 0.7478156496096264,
+          "mean_ratio": 0.9528962558710494,
+          "p5_ratio": 0.5567685589519651
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 21877,
+          "exact_share": 0.8480138958723774,
+          "storm_balanced_exact_share": 0.6784661559666564,
+          "mean_ratio": 0.9466641911643051,
+          "p5_ratio": 0.5353836822529184
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 12132,
+          "exact_share": 0.8034948895483021,
+          "storm_balanced_exact_share": 0.6312825194813774,
+          "mean_ratio": 0.9287765083725225,
+          "p5_ratio": 0.44184852639045497
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 34816,
+          "exact_share": 0.5288373161764706,
+          "storm_balanced_exact_share": 0.4624686298701287,
+          "mean_ratio": 0.8754066364204405,
+          "p5_ratio": 0.31960355102208543
+        }
+      ]
+    },
+    {
+      "hours": 15.5,
+      "placements": 380386,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 76876,
+          "exact_share": 0.9470706072116135,
+          "storm_balanced_exact_share": 0.9419624029558502,
+          "mean_ratio": 0.960534648815634,
+          "p5_ratio": 0.8473684210526315
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 171276,
+          "exact_share": 0.9593346411639693,
+          "storm_balanced_exact_share": 0.9420153528839308,
+          "mean_ratio": 0.9789571856610504,
+          "p5_ratio": 1.0
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 29322,
+          "exact_share": 0.8819998635836573,
+          "storm_balanced_exact_share": 0.7975750802266645,
+          "mean_ratio": 0.9364404900102709,
+          "p5_ratio": 0.35080558880063856
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29547,
+          "exact_share": 0.8686499475412055,
+          "storm_balanced_exact_share": 0.7083449953189308,
+          "mean_ratio": 0.9362291780398813,
+          "p5_ratio": 0.3778580024067389
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 22327,
+          "exact_share": 0.8067362386348368,
+          "storm_balanced_exact_share": 0.6381197428711278,
+          "mean_ratio": 0.92241608216124,
+          "p5_ratio": 0.343936922240348
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 12476,
+          "exact_share": 0.7572138505931388,
+          "storm_balanced_exact_share": 0.6022452549324092,
+          "mean_ratio": 0.9007916844898206,
+          "p5_ratio": 0.3031316388331273
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 38562,
+          "exact_share": 0.47168196670297186,
+          "storm_balanced_exact_share": 0.41845717688645134,
+          "mean_ratio": 0.8434839656696813,
+          "p5_ratio": 0.23128803773473525
+        }
+      ]
+    },
+    {
+      "hours": 23.75,
+      "placements": 353693,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 68233,
+          "exact_share": 0.8927938094470418,
+          "storm_balanced_exact_share": 0.8748119939295038,
+          "mean_ratio": 0.9197653913860998,
+          "p5_ratio": 0.11375661375661375
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 145187,
+          "exact_share": 0.9225137236804948,
+          "storm_balanced_exact_share": 0.8922377259279082,
+          "mean_ratio": 0.9577027766647117,
+          "p5_ratio": 0.5666125762865591
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 28441,
+          "exact_share": 0.799549945501213,
+          "storm_balanced_exact_share": 0.7430300583619586,
+          "mean_ratio": 0.8834877623064634,
+          "p5_ratio": 0.13946869070208728
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29658,
+          "exact_share": 0.789028255445411,
+          "storm_balanced_exact_share": 0.624459258129387,
+          "mean_ratio": 0.879924673285423,
+          "p5_ratio": 0.1572139202055006
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 22719,
+          "exact_share": 0.7360799330956468,
+          "storm_balanced_exact_share": 0.5596257201908329,
+          "mean_ratio": 0.8724043103903166,
+          "p5_ratio": 0.15585224584564733
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 13084,
+          "exact_share": 0.676398654845613,
+          "storm_balanced_exact_share": 0.5290880352271945,
+          "mean_ratio": 0.8488586747608381,
+          "p5_ratio": 0.17531062652736662
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 46371,
+          "exact_share": 0.3745444350995234,
+          "storm_balanced_exact_share": 0.3582746221609352,
+          "mean_ratio": 0.782256953010469,
+          "p5_ratio": 0.12420320649024531
+        }
+      ]
+    },
+    {
+      "hours": 24.0,
+      "placements": 352883,
+      "bands": [
+        {
+          "share_from": 0.0,
+          "share_to": 0.0,
+          "placements": 67874,
+          "exact_share": 0.890709255384978,
+          "storm_balanced_exact_share": 0.8721626384859283,
+          "mean_ratio": 0.9180448166336812,
+          "p5_ratio": 0.11158798283261803
+        },
+        {
+          "share_from": 0.0,
+          "share_to": 0.1,
+          "placements": 144531,
+          "exact_share": 0.9212210529229024,
+          "storm_balanced_exact_share": 0.8912861246104339,
+          "mean_ratio": 0.9569382005499784,
+          "p5_ratio": 0.5638354700854701
+        },
+        {
+          "share_from": 0.1,
+          "share_to": 0.25,
+          "placements": 28428,
+          "exact_share": 0.79682003658365,
+          "storm_balanced_exact_share": 0.7422054028181921,
+          "mean_ratio": 0.881476744327172,
+          "p5_ratio": 0.1384608914316854
+        },
+        {
+          "share_from": 0.25,
+          "share_to": 0.5,
+          "placements": 29652,
+          "exact_share": 0.7870969917712127,
+          "storm_balanced_exact_share": 0.622565590513383,
+          "mean_ratio": 0.8785519009202694,
+          "p5_ratio": 0.1546434494195688
+        },
+        {
+          "share_from": 0.5,
+          "share_to": 0.75,
+          "placements": 22732,
+          "exact_share": 0.7339873306352279,
+          "storm_balanced_exact_share": 0.558295777446554,
+          "mean_ratio": 0.8709675763947199,
+          "p5_ratio": 0.15432098765432098
+        },
+        {
+          "share_from": 0.75,
+          "share_to": 0.9,
+          "placements": 13098,
+          "exact_share": 0.6741487249961826,
+          "storm_balanced_exact_share": 0.5280648931799826,
+          "mean_ratio": 0.8472180525444062,
+          "p5_ratio": 0.17464114832535885
+        },
+        {
+          "share_from": 0.9,
+          "share_to": 1.0,
+          "placements": 46568,
+          "exact_share": 0.3722942793334479,
+          "storm_balanced_exact_share": 0.35689915795123084,
+          "mean_ratio": 0.7808219415837612,
+          "p5_ratio": 0.12212065813528336
+        }
+      ]
+    }
+  ],
+  "censored_rows": {
+    "rows": 35,
+    "hours": 6.25,
+    "bands": [
+      {
+        "share_from": 0.5,
+        "share_to": 0.75,
+        "placements": 2606,
+        "exact_share": 0.9946277820414429
+      },
+      {
+        "share_from": 0.75,
+        "share_to": 0.9,
+        "placements": 1566,
+        "exact_share": 0.9802043422733078
+      },
+      {
+        "share_from": 0.9,
+        "share_to": 1.0,
+        "placements": 3380,
+        "exact_share": 0.8218934911242604
+      }
+    ]
+  }
+}

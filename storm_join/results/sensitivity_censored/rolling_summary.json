@@ -1,0 +1,631 @@
+{
+  "protocol": "Run from the project root with `python -m storm_join.rolling_evaluation`.\nEach test season from 2018 through 2025 is scored once, with every model\nfitted on all earlier seasons. Hyperparameters are chosen under the primary\nsetting on the season just before it, using models fitted on the seasons\nbefore that. The protocol, settings, policies, and grids were fixed before any\nresults were seen.\n\nSettings define the decision problem:\n- primary: each storm's fleet is 25% of its decision-time demand forecast\n  (Ridge on fractions out), with shortage cost 4, idle cost 1, and 1,000\n  customers per crew;\n- fleets of 10%, 50%, and 100% of the forecast;\n- shortage-to-idle ratios of 2 and 9;\n- the fixed 25-crew fleet at 500, 1,000, and 2,000 customers per crew. With a\n  fleet scaled to the forecast, customers per crew only rescales every loss,\n  so it is varied with the fixed fleet alone.\n\nPolicies:\n- unconditional: every county gets the pooled storm-balanced distribution of\n  excess demand, the P = 0 anchor;\n- size_only: the pooled distribution of fractions out times customers served;\n- practitioner: the fleet split by customers served times 34-knot overlap;\n- ridge and quantile: the Ridge point forecast, or the linear quantile\n  regression forecast at the critical fractile, scaled down in proportion\n  when it exceeds the fleet;\n- knn, tree, rf: expected-loss allocation over Lecture 10 neighbor weights;\n- storm_scenarios: expected-loss allocation over joint scenarios built from\n  every earlier storm, weighted by how closely its counties match;\n- cvar_80, cvar_90, cvar_95: the minimum-CVaR allocation of the storm's total\n  loss over the same joint scenarios;\n- robust: the Bertsimas-Sim budgeted robust allocation around each county's\n  scenario mean and 90th percentile;\n- oracle: perfect foresight on scored counties.\nWhen the fleet is scarce, the risk programs have many optimal plans; a risk\nplan is replaced by the expected-loss plan whenever that plan is optimal for\nthe risk objective too, so ties never depend on roster order or solver pivots.\nThe primary setting also traces the mean-CVaR frontier at the 90% level and\nsolves integer-crew versions with their runtimes.\n\nP is (U - L) / (U - O) for mean storm losses L, U (unconditional), and O\n(oracle). The tail metric is the mean loss of the costliest 20% of test\nstorms, also computed for regret L - O, since much of a scarce fleet's tail\nloss is shortage no plan can avoid. Intervals resample whole test storms,\npaired across policies.",
+  "test_seasons": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "settings": [
+    {
+      "name": "primary",
+      "fleet_fraction": 0.25,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0
+    }
+  ],
+  "eligibility": {
+    "rows": 1663,
+    "fit_rows": 1554,
+    "scored_rows": 1589,
+    "exclude_censored_from_fitting": true,
+    "excluded": {
+      "at_or_after_conus_landfall": 11,
+      "censored_peak": 35,
+      "feed_gap": 40,
+      "overlapping_outage_window": 4,
+      "untracked_county": 19
+    }
+  },
+  "selections": {
+    "2018": {
+      "ridge": {
+        "alpha": 0.0001
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": 2,
+        "min_samples_leaf": 5
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 0.5,
+      "gamma": 1,
+      "quantile_alpha": 0.0
+    },
+    "2019": {
+      "ridge": {
+        "alpha": 1.0
+      },
+      "knn": {
+        "k": 15
+      },
+      "tree": {
+        "max_depth": 3,
+        "min_samples_leaf": 20
+      },
+      "rf": {
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 0.5,
+      "gamma": 1,
+      "quantile_alpha": 0.1
+    },
+    "2020": {
+      "ridge": {
+        "alpha": 10.0
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": 3,
+        "min_samples_leaf": 10
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 8,
+        "max_features": 0.8,
+        "n_estimators": 300
+      },
+      "bandwidth": null,
+      "gamma": 8,
+      "quantile_alpha": 0.1
+    },
+    "2021": {
+      "ridge": {
+        "alpha": 0.03
+      },
+      "knn": {
+        "k": 15
+      },
+      "tree": {
+        "max_depth": 5,
+        "min_samples_leaf": 10
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.8,
+        "n_estimators": 300
+      },
+      "bandwidth": 1.0,
+      "gamma": 4,
+      "quantile_alpha": 0.0001
+    },
+    "2022": {
+      "ridge": {
+        "alpha": 1.0
+      },
+      "knn": {
+        "k": 5
+      },
+      "tree": {
+        "max_depth": 1,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": null,
+      "gamma": 1,
+      "quantile_alpha": 0.01
+    },
+    "2023": {
+      "ridge": {
+        "alpha": 0.3
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": 1,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 8,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 2.0,
+      "gamma": 1,
+      "quantile_alpha": 0.001
+    },
+    "2024": {
+      "ridge": {
+        "alpha": 0.0001
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": null,
+        "min_samples_leaf": 5
+      },
+      "rf": {
+        "max_depth": null,
+        "min_samples_leaf": 16,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 1.0,
+      "gamma": 1,
+      "quantile_alpha": 0.001
+    },
+    "2025": {
+      "ridge": {
+        "alpha": 10.0
+      },
+      "knn": {
+        "k": 25
+      },
+      "tree": {
+        "max_depth": 1,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 8,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 1.0,
+      "gamma": 1,
+      "quantile_alpha": 0.0
+    }
+  },
+  "skipped_seasons": {},
+  "risk_plans_tied_with_expected_loss": {
+    "primary": {
+      "cvar_80": 0.11538461538461539,
+      "cvar_90": 0.25,
+      "cvar_95": 0.5384615384615384,
+      "robust": 0.8846153846153846
+    }
+  },
+  "settings_results": {
+    "primary": {
+      "test_storms": 51,
+      "mean_oracle_loss": 1039.365001717255,
+      "unconditional_minus_oracle": 182.65542198044454,
+      "gap_share_of_unconditional": 0.1494700239360561,
+      "median_realized_demand_to_fleet": 1.3852471833974274,
+      "storms_where_fleet_binds": 29,
+      "policies": {
+        "unconditional": {
+          "mean_storm_loss": 1222.0204236976995,
+          "prescriptiveness": 0.0,
+          "prescriptiveness_95ci": [
+            0.0,
+            0.0
+          ],
+          "loss_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ],
+          "tail_loss_cvar80": 5545.772127936132,
+          "tail_loss_cvar80_95ci": [
+            2184.5229361191423,
+            9321.081636478335
+          ],
+          "tail_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ],
+          "tail_regret_cvar80": 781.7220678269813,
+          "tail_regret_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ]
+        },
+        "size_only": {
+          "mean_storm_loss": 1152.564739469723,
+          "prescriptiveness": 0.3802552559070079,
+          "prescriptiveness_95ci": [
+            0.09087127083759376,
+            0.5963311833885182
+          ],
+          "loss_minus_unconditional_95ci": [
+            -151.6403630513711,
+            -8.398489423491895
+          ],
+          "tail_loss_cvar80": 5207.414820903683,
+          "tail_loss_cvar80_95ci": [
+            2061.5451854850903,
+            8712.830843795267
+          ],
+          "tail_minus_unconditional_95ci": [
+            -708.8461730630131,
+            -34.02137065173013
+          ],
+          "tail_regret_cvar80": 461.3076565021363,
+          "tail_regret_minus_unconditional_95ci": [
+            -718.3078357873711,
+            -17.306766397365195
+          ]
+        },
+        "practitioner": {
+          "mean_storm_loss": 1144.037867625999,
+          "prescriptiveness": 0.42693808498085195,
+          "prescriptiveness_95ci": [
+            0.10912114423942855,
+            0.6147466413099335
+          ],
+          "loss_minus_unconditional_95ci": [
+            -163.16917980644155,
+            -8.901190278513084
+          ],
+          "tail_loss_cvar80": 5162.505492690757,
+          "tail_loss_cvar80_95ci": [
+            2032.0855651116085,
+            8698.641753775782
+          ],
+          "tail_minus_unconditional_95ci": [
+            -766.4113137299635,
+            -41.03588322957531
+          ],
+          "tail_regret_cvar80": 412.82506841788876,
+          "tail_regret_minus_unconditional_95ci": [
+            -777.045128329066,
+            -24.662728336464554
+          ]
+        },
+        "ridge": {
+          "mean_storm_loss": 1135.5834679230584,
+          "prescriptiveness": 0.47322414433388793,
+          "prescriptiveness_95ci": [
+            0.14285157795497394,
+            0.660353456629862
+          ],
+          "loss_minus_unconditional_95ci": [
+            -177.98363853081574,
+            -10.794579969153833
+          ],
+          "tail_loss_cvar80": 5125.536268520504,
+          "tail_loss_cvar80_95ci": [
+            2011.2893459986715,
+            8658.123057145838
+          ],
+          "tail_minus_unconditional_95ci": [
+            -830.8100651985557,
+            -45.637237641419816
+          ],
+          "tail_regret_cvar80": 372.3535923029033,
+          "tail_regret_minus_unconditional_95ci": [
+            -844.3469664348621,
+            -34.24122949769645
+          ]
+        },
+        "quantile": {
+          "mean_storm_loss": 1132.6476159787117,
+          "prescriptiveness": 0.4892973159513231,
+          "prescriptiveness_95ci": [
+            0.17927701275226082,
+            0.6677180733379227
+          ],
+          "loss_minus_unconditional_95ci": [
+            -180.87115262990469,
+            -14.625568668961996
+          ],
+          "tail_loss_cvar80": 5115.592389663929,
+          "tail_loss_cvar80_95ci": [
+            2004.6098679461345,
+            8647.523670541948
+          ],
+          "tail_minus_unconditional_95ci": [
+            -831.7092490383992,
+            -57.76170243970726
+          ],
+          "tail_regret_cvar80": 364.84032311569763,
+          "tail_regret_minus_unconditional_95ci": [
+            -849.2500013396618,
+            -46.30239640098274
+          ]
+        },
+        "knn": {
+          "mean_storm_loss": 1152.992180366183,
+          "prescriptiveness": 0.3779151069433175,
+          "prescriptiveness_95ci": [
+            -0.10269261394725825,
+            0.627001716891693
+          ],
+          "loss_minus_unconditional_95ci": [
+            -162.6358990183757,
+            7.857492968140785
+          ],
+          "tail_loss_cvar80": 5179.730040504664,
+          "tail_loss_cvar80_95ci": [
+            2042.4749844908733,
+            8662.871224050623
+          ],
+          "tail_minus_unconditional_95ci": [
+            -817.5012286052004,
+            21.409233674515644
+          ],
+          "tail_regret_cvar80": 462.16296628705527,
+          "tail_regret_minus_unconditional_95ci": [
+            -766.5564383778967,
+            52.07309962051979
+          ]
+        },
+        "tree": {
+          "mean_storm_loss": 1134.3028308526114,
+          "prescriptiveness": 0.48023536281599866,
+          "prescriptiveness_95ci": [
+            0.12436715674495284,
+            0.6811001239377353
+          ],
+          "loss_minus_unconditional_95ci": [
+            -180.84148698563027,
+            -10.413815227852497
+          ],
+          "tail_loss_cvar80": 5083.5496745236505,
+          "tail_loss_cvar80_95ci": [
+            1981.6352467145,
+            8603.911166681522
+          ],
+          "tail_minus_unconditional_95ci": [
+            -868.9368170867431,
+            -67.9025186408351
+          ],
+          "tail_regret_cvar80": 382.93348414330643,
+          "tail_regret_minus_unconditional_95ci": [
+            -825.2381036522486,
+            -29.70498515482957
+          ]
+        },
+        "rf": {
+          "mean_storm_loss": 1135.584894701826,
+          "prescriptiveness": 0.47321633302036575,
+          "prescriptiveness_95ci": [
+            0.09238368488336501,
+            0.657825847349746
+          ],
+          "loss_minus_unconditional_95ci": [
+            -180.76608717917975,
+            -7.328502777775659
+          ],
+          "tail_loss_cvar80": 5107.829529561208,
+          "tail_loss_cvar80_95ci": [
+            2021.683427272416,
+            8643.544693706932
+          ],
+          "tail_minus_unconditional_95ci": [
+            -848.0354232334457,
+            -40.39076013785522
+          ],
+          "tail_regret_cvar80": 386.89127277900593,
+          "tail_regret_minus_unconditional_95ci": [
+            -826.9552651345463,
+            -14.963452371610948
+          ]
+        },
+        "storm_scenarios": {
+          "mean_storm_loss": 1143.3212312291068,
+          "prescriptiveness": 0.4308615184553258,
+          "prescriptiveness_95ci": [
+            0.10775208237766656,
+            0.6020717019453513
+          ],
+          "loss_minus_unconditional_95ci": [
+            -163.17368010427376,
+            -7.845351183292388
+          ],
+          "tail_loss_cvar80": 5159.151340656975,
+          "tail_loss_cvar80_95ci": [
+            2032.3493127097327,
+            8701.623226716922
+          ],
+          "tail_minus_unconditional_95ci": [
+            -766.8506179394728,
+            -37.07107078550941
+          ],
+          "tail_regret_cvar80": 409.6177280636846,
+          "tail_regret_minus_unconditional_95ci": [
+            -784.2050610120159,
+            -21.4908398552084
+          ]
+        },
+        "cvar_80": {
+          "mean_storm_loss": 1161.6951481388508,
+          "prescriptiveness": 0.3302681897135649,
+          "prescriptiveness_95ci": [
+            -0.10249882424709528,
+            0.5797469311189739
+          ],
+          "loss_minus_unconditional_95ci": [
+            -148.79299919677365,
+            7.840693175270172
+          ],
+          "tail_loss_cvar80": 5199.273207096766,
+          "tail_loss_cvar80_95ci": [
+            2083.3305794308326,
+            8653.952690805641
+          ],
+          "tail_minus_unconditional_95ci": [
+            -757.2307917935009,
+            -11.479163604942471
+          ],
+          "tail_regret_cvar80": 492.38566014599536,
+          "tail_regret_minus_unconditional_95ci": [
+            -691.9885171895514,
+            32.6750566567933
+          ]
+        },
+        "cvar_90": {
+          "mean_storm_loss": 1150.4995073332536,
+          "prescriptiveness": 0.39156196727684883,
+          "prescriptiveness_95ci": [
+            -0.01700036856870828,
+            0.589163393777027
+          ],
+          "loss_minus_unconditional_95ci": [
+            -157.77698759910228,
+            0.9970958816510053
+          ],
+          "tail_loss_cvar80": 5157.426738973389,
+          "tail_loss_cvar80_95ci": [
+            2030.4926003347246,
+            8676.088747277845
+          ],
+          "tail_minus_unconditional_95ci": [
+            -782.5510380667416,
+            -28.404791629062956
+          ],
+          "tail_regret_cvar80": 426.2978298215256,
+          "tail_regret_minus_unconditional_95ci": [
+            -775.3009998802822,
+            9.546545193245754
+          ]
+        },
+        "cvar_95": {
+          "mean_storm_loss": 1146.068232565262,
+          "prescriptiveness": 0.41582226417877216,
+          "prescriptiveness_95ci": [
+            0.045896992474739835,
+            0.6089669193307358
+          ],
+          "loss_minus_unconditional_95ci": [
+            -162.75566663475027,
+            -3.638712077926716
+          ],
+          "tail_loss_cvar80": 5154.7623773230425,
+          "tail_loss_cvar80_95ci": [
+            2031.0350128217165,
+            8672.701248817315
+          ],
+          "tail_minus_unconditional_95ci": [
+            -783.4615948275944,
+            -29.05787960907533
+          ],
+          "tail_regret_cvar80": 421.02211003287573,
+          "tail_regret_minus_unconditional_95ci": [
+            -773.1890789541692,
+            -1.874629102742768
+          ]
+        },
+        "robust": {
+          "mean_storm_loss": 1156.791550480263,
+          "prescriptiveness": 0.35711435505276207,
+          "prescriptiveness_95ci": [
+            0.06894246257508926,
+            0.542446657072042
+          ],
+          "loss_minus_unconditional_95ci": [
+            -140.83090397419033,
+            -6.112889224206873
+          ],
+          "tail_loss_cvar80": 5221.561927117923,
+          "tail_loss_cvar80_95ci": [
+            2055.248220468084,
+            8770.219362287025
+          ],
+          "tail_minus_unconditional_95ci": [
+            -669.4094258757522,
+            -36.150756515899914
+          ],
+          "tail_regret_cvar80": 471.00074674900037,
+          "tail_regret_minus_unconditional_95ci": [
+            -681.1600608457321,
+            -17.279215327291293
+          ]
+        }
+      }
+    }
+  },
+  "frontier": [
+    {
+      "risk_weight": 0.0,
+      "mean_predicted_loss": 1015.6640401195284,
+      "mean_predicted_cvar90": 6006.451320849399,
+      "mean_predicted_scored_loss": 982.793219048762,
+      "mean_realized_loss": 1143.3212312291073,
+      "realized_tail_cvar80": 5159.151340656975
+    },
+    {
+      "risk_weight": 0.25,
+      "mean_predicted_loss": 1016.3252461906887,
+      "mean_predicted_cvar90": 6001.611182102737,
+      "mean_predicted_scored_loss": 983.5521521393646,
+      "mean_realized_loss": 1144.4696576243823,
+      "realized_tail_cvar80": 5153.221466675571
+    },
+    {
+      "risk_weight": 0.5,
+      "mean_predicted_loss": 1018.253944826125,
+      "mean_predicted_cvar90": 5998.413262442615,
+      "mean_predicted_scored_loss": 985.4617437095467,
+      "mean_realized_loss": 1148.2542882637833,
+      "realized_tail_cvar80": 5155.448430719819
+    },
+    {
+      "risk_weight": 0.75,
+      "mean_predicted_loss": 1020.2562114968318,
+      "mean_predicted_cvar90": 5997.028552565692,
+      "mean_predicted_scored_loss": 987.4422368544674,
+      "mean_realized_loss": 1150.0507098982184,
+      "realized_tail_cvar80": 5157.738952972977
+    },
+    {
+      "risk_weight": 0.9,
+      "mean_predicted_loss": 1020.7109017851219,
+      "mean_predicted_cvar90": 5996.9288420803005,
+      "mean_predicted_scored_loss": 987.8771737792435,
+      "mean_realized_loss": 1150.292984686865,
+      "realized_tail_cvar80": 5157.751020846503
+    },
+    {
+      "risk_weight": 1.0,
+      "mean_predicted_loss": 1021.4172119468957,
+      "mean_predicted_cvar90": 5996.890167830102,
+      "mean_predicted_scored_loss": 988.590802436966,
+      "mean_realized_loss": 1150.4995073332539,
+      "realized_tail_cvar80": 5157.426738973389
+    }
+  ],
+  "integer": {
+    "storms": 51,
+    "mean_storm_scenarios_full_fleet_loss": 1143.3212312291073,
+    "mean_storm_scenarios_loss": 1143.8528677396073,
+    "mean_integer_storm_scenarios_loss": 1152.9525882352941,
+    "mean_cvar_90_full_fleet_loss": 1150.4995073332539,
+    "mean_cvar_90_loss": 1151.0036947440015,
+    "mean_integer_cvar_90_loss": 1157.4228823529413,
+    "median_cvar_90_seconds": 0.004012951999925463,
+    "median_integer_cvar_90_seconds": 0.025531397000008837,
+    "max_integer_cvar_90_seconds": 1.5945028399999046,
+    "integer_cvar_90_time_limited": 0,
+    "integer_time_limit_seconds": 60.0,
+    "integer_relative_gap": 0.0001
+  },
+  "seconds": 173.6
+}

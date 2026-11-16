@@ -71,8 +71,9 @@ def main():
     scale.set_label("Weighted Pearson r", color=MUTED, labelpad=10)
     scale.ax.tick_params(length=0, pad=5, labelcolor=MUTED, labelsize=9)
     scale.outline.set_visible(False)
-    fig.text(0.055, 0.039, "Gray cells indicate zero variance in at least one feature. Their correlations are undefined.",
-             fontsize=10, color=MUTED)
+    if np.isnan(correlations).any():
+        fig.text(0.055, 0.039, "Gray cells indicate zero variance in at least one feature. Their correlations are undefined.",
+                 fontsize=10, color=MUTED)
 
     PLOTS.mkdir(exist_ok=True)
     output = PLOTS / "04_feature_correlations.png"

@@ -123,6 +123,20 @@ def test_read_forecasts_keeps_track_beyond_radii_horizon(tmp_path):
     assert {(s.tau_hours, s.threshold_kt) for s in forecast.snapshots} == {(12, 34), (72, 34), (72, 50)}
 
 
+def test_read_forecasts_drops_unpublished_track_positions(tmp_path):
+    path = tmp_path / "aal222020.dat.gz"
+    write_adeck(path, [
+        adeck_line("2020091900", "OFCL", 3, "256N", "802W", 30, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 12, "260N", "815W", 40, 34, (40, 40, 0, 30)),
+        adeck_line("2020091900", "OFCL", 120, "290N", "940W", 50, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 144, "295N", "950W", 45, 34, (0, 0, 0, 0)),
+        adeck_line("2020091900", "OFCL", 168, "300N", "955W", 40, 34, (0, 0, 0, 0)),
+    ])
+    forecast, = forecasts.read_forecasts(path)
+    # NHC's public track ends at 120 hours; the A-deck's 144- and 168-hour positions were never published.
+    assert [point.tau_hours for point in forecast.track] == [3, 12, 120]
+
+
 def test_inconsistent_track_position_is_rejected(tmp_path):
     path = tmp_path / "aal192020.dat.gz"
     write_adeck(path, [
@@ -193,6 +207,49 @@ def test_hurricane_footprint_keeps_restoration_out_of_the_next_background(conus)
     periods, overlapping = exposure_periods("AL142024", county, issue, issue + timedelta(hours=120), exposures)
     assert (helene[0].time, helene[-1].time + HURRICANE_TAIL) in periods
     assert "AL092024" not in overlapping  # Helene's last strong contact ended days before the decision
+
+
+def test_restoration_extends_the_exclusion_until_counts_return_to_their_pre_storm_range():
+    """The exclusion outlasts its tail while counts stay above the 0.9 quantile of the 28 days before contact."""
+    from datetime import date
+
+    from storm_join.build import restoration_end
+
+    contact = datetime(2020, 8, 27, 6, tzinfo=UTC)
+    tail = contact + timedelta(days=14)
+    reference = {date(2020, 8, 26) - timedelta(days=offset): 10 * (offset % 10) for offset in range(28)}
+    restoring = {date(2020, 8, 27) + timedelta(days=offset): 5_000 - 100 * offset for offset in range(30)}
+    maxima = reference | restoring
+    # The 0.9 quantile of the reference is 90, so the exclusion ends with the first day at or below it.
+    maxima[date(2020, 9, 20)] = None  # an unknown day cannot end the exclusion
+    maxima[date(2020, 9, 22)] = 80
+    issue = datetime(2020, 10, 7, 15, tzinfo=UTC)
+    assert restoration_end(maxima, contact, tail, issue) == datetime(2020, 9, 22, tzinfo=UTC)
+    del maxima[date(2020, 9, 21)]  # a day without records had nothing out
+    assert restoration_end(maxima, contact, tail, issue) == datetime(2020, 9, 21, tzinfo=UTC)
+    # Counts already back within range keep the fixed tail, and the exclusion never passes its stop.
+    assert restoration_end(reference, contact, tail, issue) == tail
+    assert restoration_end(maxima, contact, tail, datetime(2020, 9, 15, tzinfo=UTC)) == datetime(2020, 9, 15, tzinfo=UTC)
+    assert restoration_end({}, contact, tail, issue) == tail
+
+
+def test_laura_restoration_stays_out_of_deltas_background(conus):
+    """Laura left most of Calcasieu Parish without power for four weeks, past the 14-day hurricane tail."""
+    from storm_join.build import EAGLEI, exposure_periods
+    from storm_join.outages import read_county_day_maxima
+
+    counties, tree, index = conus
+    season = tracks.read_best_tracks(BEST_TRACKS, seasons=range(2020, 2021))
+    parish = index["22019"]
+    exposures = {storm: tracks.exposure_records(fixes, counties, tree, [parish]) for storm, fixes in season.items()}
+    maxima = read_county_day_maxima(EAGLEI, {"22019"}, [2020])["22019"]
+    laura = exposures["AL132020"][parish]
+    assert any(hit.footprint and hit.max_wind_kt >= 64 for hit in laura)
+    issue = datetime(2020, 10, 7, 15, tzinfo=UTC)  # Delta's decision
+    periods, _ = exposure_periods("AL262020", parish, issue, issue + timedelta(hours=134), exposures, maxima)
+    # About 103,000 customers were out on 27 August and still 5,315 on 28 September; 1,819 on 29 September is back
+    # within the August range (0.9 quantile 1,962), so the exclusion ends then instead of 14 days after Laura.
+    assert (laura[0].time, datetime(2020, 9, 29, tzinfo=UTC)) in periods
 
 
 def test_exposure_times_match_last_exposures(conus):

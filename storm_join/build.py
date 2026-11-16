@@ -26,8 +26,8 @@ from shapely.geometry.base import BaseGeometry
 
 from .forecasts import read_forecasts, wind_polygon
 from .outages import (
-    BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, extract_years, prior_record_days,
-    read_county_days, read_coverage, summarize_outages,
+    BASELINE_LOOKBACK, RECENT_LOOKBACK_DAYS, TRACKING_LOOKBACK_DAYS, OutageWindow, _quantile, extract_years,
+    prior_record_days, read_county_day_maxima, read_county_days, read_coverage, summarize_outages,
 )
 from .tracks import (
     MAX_WINDOW, POST_EXPOSURE, exposure_records, forecast_track_features, outcome_window_end, read_best_tracks,
@@ -51,12 +51,18 @@ FEATURE_STEPS = {34: {12, 24, 36, 48, 72}, 50: {12, 24, 36, 48, 72}}
 LANDFALL_TOLERANCE_METERS = 15_000
 FALLBACK_CUSTOMERS_PER_PERSON = 0.45
 CUSTOMER_RATIO_BAND = (0.2, 1.2)
+CUSTOMER_AGREEMENT = 1.25
+CUSTOMER_OUTLIER_FACTOR = 3.0
 FIPS_COLUMNS = ("county_fips", "fips_code", "county_fips_code", "fips", "geoid", "countyfips")
 CUSTOMER_COLUMNS = ("customers", "total_customers", "mcc", "customer_count", "modeled_customers", "customers_modeled")
 CUSTOMER_FILE = re.compile(r"mcc", re.IGNORECASE)
 STRONG_CONTACT_KT = 34
 HURRICANE_KT = 64
 HURRICANE_TAIL = timedelta(days=14)
+# Another storm's background exclusion lasts until the county's daily maximum is back within its pre-storm range.
+RESTORATION_REFERENCE_DAYS = 28
+RESTORATION_QUANTILE = 0.9
+RESTORATION_LIMIT = timedelta(days=60)
 
 
 @dataclass(frozen=True)
@@ -170,28 +176,46 @@ def _recent_total_customers(eaglei_dir, fips_codes):
 def read_customers(eaglei_dir, population, fips_codes):
     """Return customers served per county and the source of each value.
 
-    Each county takes, in order, the EAGLE-I modeled customer count from the
-    release's auxiliary file, the largest total_customers that the 2024–2025
-    files report, or its 2010 population times the median customers-per-person
-    ratio of the counties with either count.
+    Three estimates count the same customers: the EAGLE-I modeled customer
+    count in the release's auxiliary file, the largest total_customers that
+    the 2024–2025 files report, and the 2010 population times the median
+    customers per person of the counties whose two counts agree within 25%.
+    Each count has gross errors in both directions: the modeled count gives
+    New Hanover, NC, 2,544 customers and the 2024 totals give Pender, NC,
+    281,637 for 52,217 residents. A county takes the median of its estimates,
+    which no single gross error can move far. With only one count besides the
+    population estimate, the count stands unless it lies outside a factor of 3
+    of that estimate.
     """
     fips_codes = set(fips_codes)
-    customers, source = {}, {}
     aux, name = _aux_customers(Path(eaglei_dir) / "aux", fips_codes)
-    for fips, value in aux.items():
-        customers[fips], source[fips] = value, f"eaglei_aux:{name}"
-    for fips, value in _recent_total_customers(eaglei_dir, fips_codes - customers.keys()).items():
-        customers[fips], source[fips] = value, "eaglei_total_customers_2024_2025"
-    ratios = [customers[fips] / population[fips] for fips in customers if population.get(fips)]
-    ratio = statistics.median(ratios) if ratios else FALLBACK_CUSTOMERS_PER_PERSON
+    totals = _recent_total_customers(eaglei_dir, fips_codes)
+    agreeing = [(aux[fips] + totals[fips]) / 2 / population[fips] for fips in fips_codes
+                if fips in aux and fips in totals and population.get(fips)
+                and max(aux[fips], totals[fips]) <= CUSTOMER_AGREEMENT * min(aux[fips], totals[fips])]
+    single = [value / population[fips] for counts in (aux, totals) for fips, value in counts.items()
+              if fips in fips_codes and population.get(fips)]
+    ratio = statistics.median(agreeing or single) if agreeing or single else FALLBACK_CUSTOMERS_PER_PERSON
     low, high = CUSTOMER_RATIO_BAND
     if not low <= ratio <= high:
         raise ValueError(f"The median customers per person is {ratio:.3f}, outside {CUSTOMER_RATIO_BAND}; "
                          "check the customer counts in storm_join/inputs/eaglei")
+    customers, source = {}, {}
     for fips in sorted(fips_codes):
-        if fips not in customers and population.get(fips):
-            customers[fips] = int(round(population[fips] * ratio))
-            source[fips] = f"population_2010_x_{ratio:.3f}"
+        counts = [(aux[fips], f"eaglei_aux:{name}")] if fips in aux else []
+        counts += [(totals[fips], "eaglei_total_customers_2024_2025")] if fips in totals else []
+        estimate = (int(round(population[fips] * ratio)), f"population_2010_x_{ratio:.3f}") if population.get(fips) \
+            else None
+        if estimate and len(counts) == 2:
+            customers[fips], source[fips] = sorted(counts + [estimate])[1]
+        elif estimate and len(counts) == 1:
+            value = counts[0][0]
+            plausible = estimate[0] / CUSTOMER_OUTLIER_FACTOR <= value <= estimate[0] * CUSTOMER_OUTLIER_FACTOR
+            customers[fips], source[fips] = counts[0] if plausible else estimate
+        elif counts:
+            customers[fips], source[fips] = sorted(counts)[len(counts) // 2]
+        elif estimate:
+            customers[fips], source[fips] = estimate
     return customers, source
 
 
@@ -286,7 +310,37 @@ def overlapping_windows(windows):
     return overlaps
 
 
-def exposure_periods(storm_id, index, issue, end, exposures):
+def restoration_end(maxima, first_contact, tail_end, stop):
+    """Return when another storm's background exclusion ends for a county.
+
+    Restoration can outlast any fixed tail: Laura left more than 10,000
+    Calcasieu Parish customers out for over three weeks. The exclusion therefore runs
+    to ``tail_end`` at least, and on until the first UTC day whose largest
+    reported customers out is back within the county's pre-storm range: at most
+    the 0.9 quantile of its daily maxima over the 28 days before the storm's
+    first contact. ``maxima`` maps dates to daily maxima, None where no count
+    was valid; a date without records counts as zero, and an unknown day cannot
+    end the exclusion. If no day before ``stop`` qualifies, it runs to ``stop``,
+    the decision or 60 days after the last contact, so a county whose ordinary
+    level rose for good cannot lose every later background.
+    """
+    first_day = first_contact.date()
+    reference = [maxima.get(first_day - timedelta(days=offset), 0)
+                 for offset in range(1, RESTORATION_REFERENCE_DAYS + 1)]
+    reference = [value for value in reference if value is not None]
+    if not reference:
+        return tail_end
+    threshold = _quantile(reference, RESTORATION_QUANTILE)
+    day = tail_end.date()
+    while (start := datetime.combine(day, datetime.min.time(), UTC)) < stop:
+        value = maxima.get(day, 0)
+        if value is not None and value <= threshold:
+            return max(tail_end, start)
+        day += timedelta(days=1)
+    return max(tail_end, stop)
+
+
+def exposure_periods(storm_id, index, issue, end, exposures, maxima=None):
     """Other storms' background exclusions for a county, and the storms overlapping its outcome window.
 
     ``exposures`` maps storm IDs to ``exposure_records`` results. Another
@@ -295,8 +349,11 @@ def exposure_periods(storm_id, index, issue, end, exposures):
     knots, comes within 72 hours of the window. The background skips every
     contact from first exposure to 72 hours after the last, or 14 days after
     it when a hurricane's footprint covered the county, since restoration
-    can outlast three days. It also skips the storm's own exposure before issue.
+    can outlast three days, and on while the county's outages stay above
+    their pre-storm range (``restoration_end`` with the county's daily
+    ``maxima``). It also skips the storm's own exposure before issue.
     """
+    maxima = maxima or {}
     periods, overlapping = [], set()
     for other_id, records in exposures.items():
         hits = records.get(index)
@@ -309,6 +366,8 @@ def exposure_periods(storm_id, index, issue, end, exposures):
             continue
         severe = any(hit.footprint and hit.max_wind_kt >= HURRICANE_KT for hit in hits)
         low, high = hits[0].time, hits[-1].time + (HURRICANE_TAIL if severe else POST_EXPOSURE)
+        if low < issue:
+            high = restoration_end(maxima, low, high, min(issue, hits[-1].time + RESTORATION_LIMIT))
         if high > issue - BASELINE_LOOKBACK and low < issue:
             periods.append((low, high))
         strong = [hit.time for hit in hits if hit.footprint or hit.max_wind_kt >= STRONG_CONTACT_KT]
@@ -358,7 +417,7 @@ def write_roster(decisions, counties):
 
 def outcome_columns(summary, tracked):
     """Withhold outcome labels for untracked counties; feed gaps arrive without a peak."""
-    labels = ("peak_customers_out", "first_peak_utc", "intervals_at_peak", "peak_in_final_6h",
+    labels = ("peak_censored", "peak_customers_out", "first_peak_utc", "intervals_at_peak", "peak_in_final_6h",
               "background_peak_customers_out", "baseline_median_customers_out")
     values = {key: ("" if value is None else value) for key, value in summary.items()}
     if not tracked:
@@ -423,7 +482,7 @@ def main():
         print(f"WARNING: no HURDAT2 track for {missing_tracks}; their windows use the 96-hour minimum", flush=True)
 
     screens = {row["storm_id"]: row for row in storm_rows}
-    county_rows, windows, exclusions, exposure_overlaps = [], [], {}, {}
+    county_rows, windows, exclusions, exposure_overlaps, pending = [], [], {}, {}, {}
     for storm_id, decision, roster in decisions:
         issue, screen = decision.issued_utc, screens[storm_id]
         landfall = landfalls.get(storm_id)
@@ -438,7 +497,7 @@ def main():
                 rule = "no_best_track_96h"
             key = (storm_id, county.fips)
             windows.append(OutageWindow(storm_id, county.fips, issue, end))
-            exclusions[key], exposure_overlaps[key] = exposure_periods(storm_id, index, issue, end, exposures)
+            pending[key] = (storm_id, index, issue, end)
             county_rows.append({
                 "storm_id": storm_id,
                 "storm_name": screen["storm_name"],
@@ -472,6 +531,10 @@ def main():
         raise FileNotFoundError(f"No EAGLE-I extracts in {EAGLEI}; run storm_join/extract_inputs.py "
                                 "--roster storm_join/results/roster.csv, which this build has just written")
     county_days = read_county_days(EAGLEI, roster_fips, years)
+    maxima = read_county_day_maxima(EAGLEI, roster_fips, years)
+    for key, (storm_id, index, issue, end) in pending.items():
+        exclusions[key], exposure_overlaps[key] = exposure_periods(
+            storm_id, index, issue, end, exposures, maxima.get(key[1], {}))
     coverage = read_coverage(EAGLEI, years)
     data_start = datetime.fromtimestamp(min(coverage) * 900, UTC).date() if coverage else None
     print(f"Joining {len(windows):,} county–storm windows to EAGLE-I extracts for {years[0]}–{years[-1]}", flush=True)
@@ -504,6 +567,8 @@ def main():
           f"{lapsed} of them had records earlier in the year", flush=True)
     feed_gaps = Counter(row["feed_gap"] for row in county_rows if row["county_tracked"] and row["feed_gap"])
     print(f"Feed gaps among tracked rows: {dict(feed_gaps)}", flush=True)
+    censored = Counter(row["storm_id"] for row in county_rows if row["peak_censored"] == 1)
+    print(f"Lower-bound (censored) peaks by storm: {dict(sorted(censored.items()))}", flush=True)
     by_kind = Counter("roster window" if key in roster_overlaps else "best-track exposure"
                       for key in exposure_overlaps if roster_overlaps.get(key) or exposure_overlaps[key])
     print(f"Rows overlapping another storm: {dict(by_kind)}", flush=True)

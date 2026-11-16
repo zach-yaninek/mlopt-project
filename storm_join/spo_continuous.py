@@ -19,28 +19,33 @@ from .allocation_backtest import (
     forecast_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
 )
 from .neighbor_prediction import write_csv
-from .regression import FEATURE_NAMES, RESULTS, SPLIT_YEARS, TARGET, features_for, load_splits, storm_weights
+from .regression import (
+    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, guard_output_dir, load_splits,
+    storm_weights,
+)
 from .spo_continuous_oracle import ContinuousCrewOracle
-from .spo_plus import fit_scaler, loss_groups, recorded_environment
+from .spo_plus import fit_scaler, fleet_regimes, loss_groups, recorded_environment
 
 
 METHODS = ("mse", "spo_plus")
-LEARNING_RATES = (0.003, 0.01)
-L2_PENALTIES = (0.0, 0.01)
-CHECKPOINTS = (8, 16, 32, 64)
+# Small steps relative to the 1/100 label scale: larger Adam steps sent the SPO+ surrogate far above its
+# starting value, and the old selections fell inside that transient.
+LEARNING_RATES = (1e-4, 3e-4)
+L2_PENALTIES = (0.0,)
+CHECKPOINTS = (64, 128, 256, 512)
 COST_SCALE = SHORTAGE_COST * FLEET_BUDGET
 SEED = 0
 
 
 def fitting_knots(eligible):
     """Place a knot at each fitting demand within the feasible crew range."""
-    demand = np.array([int(row[TARGET]) for row in eligible]) / CUSTOMERS_PER_CREW
+    demand = np.array([capped_excess(row) for row in eligible]) / CUSTOMERS_PER_CREW
     return np.unique(np.r_[0.0, np.minimum(demand, FLEET_BUDGET), FLEET_BUDGET])
 
 
 def target_costs(rosters, eligible, knots):
     """Encode normalized loss changes, with zero score contributions for missing outcomes."""
-    observed = {(row["storm_id"], row["fips_code"]): int(row[TARGET]) for row in eligible}
+    observed = {(row["storm_id"], row["fips_code"]): capped_excess(row) for row in eligible}
     targets = []
     for storm, rows in rosters.items():
         peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in rows])
@@ -197,6 +202,31 @@ def evaluate(query, eligible, plans, prior):
     return scores, means, oracle
 
 
+def trained_checkpoints(method, runs):
+    """Pool a method's checkpoints over its training runs, keeping only trained SPO+ checkpoints.
+
+    ``runs`` holds one (training curve, scored checkpoints) pair per learning
+    rate and penalty. An SPO+ checkpoint whose surrogate is not below its run's
+    starting value is not a trained model, so it is dropped. Only if no run
+    produced one is the last checkpoint of the run with the lowest final
+    surrogate kept, marked, so the comparison still runs.
+    """
+    def marked(row, flag):
+        return {**row, "surrogate_not_below_start": flag}
+
+    if method != "spo_plus":
+        return [(marked(row, False), plan) for _, scored in runs for row, plan in scored]
+    kept = []
+    for curve, scored in runs:
+        loss_after = {row["steps"]: row["training_loss"] for row in curve}
+        kept += [(marked(row, False), plan) for row, plan in scored if loss_after[row["epochs"]] < loss_after[0]]
+    if kept:
+        return kept
+    _, scored = min(runs, key=lambda run: run[0][-1]["training_loss"])
+    row, plan = scored[-1]
+    return [(marked(row, True), plan)]
+
+
 def compare(input_path):
     """Tune chronologically on validation and evaluate the frozen refits on test."""
     torch.manual_seed(SEED)
@@ -212,19 +242,21 @@ def compare(input_path):
         scaler = fit_scaler(fitting)
         query = ForecastBlock.build(rosters["validation"], train_knots, oracles, stack)
         for method in METHODS:
-            candidates = []
+            runs = []
             for rate in LEARNING_RATES:
                 for penalty in L2_PENALTIES:
                     parameters = {"learning_rate": rate, "l2": penalty}
                     _, curve, scored = train_model(method, fitting, scaler, parameters, CHECKPOINTS,
                                                    validation=(query, eligible["validation"]))
-                    candidates.extend(scored)
+                    runs.append((curve, scored))
                     history.extend({"phase": "selection", **row} for row in curve)
                     print(f"{method} {parameters}: " + ", ".join(
                         f'{row["epochs"]} epochs = {row["mean_realized_storm_loss"]:.5f}' for row, _ in scored
                     ), flush=True)
+            candidates = trained_checkpoints(method, runs)
             chosen, plan = min(candidates, key=lambda item: item[0]["mean_realized_storm_loss"])
-            selected[method] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs")}
+            selected[method] = {key: chosen[key] for key in ("learning_rate", "l2", "epochs",
+                                                              "surrogate_not_below_start")}
             validation_plans[method] = plan
             grid_rows.extend({**row, "selected": row is chosen} for row, _ in candidates)
         validation = evaluate(query, eligible["validation"], validation_plans,
@@ -271,6 +303,9 @@ def compare(input_path):
         for split, (_, means, oracle) in evaluations.items():
             report["models"][method][f"{split}_mean_realized_storm_loss"] = float(means[i])
             report["models"][method][f"{split}_prescriptiveness"] = prescriptiveness(means[i], means[-1], oracle)
+    # Its perfect-foresight loss is positive exactly when scored demand exceeds the fleet.
+    report["by_fleet_regime"] = {split: fleet_regimes(scores, (*METHODS, "unconditional"), oracle_key="oracle_loss")
+                                 for split, (scores, _, _) in evaluations.items()}
 
     storm_rows = []
     for split, (scores, _, _) in evaluations.items():
@@ -289,6 +324,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     report, grid, history, storms = compare(args.input)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.output_dir / "spo_continuous_validation.csv", grid)

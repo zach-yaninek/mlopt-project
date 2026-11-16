@@ -11,6 +11,7 @@ fitting scales and coefficients and when measuring forecast error.
 import argparse
 import csv
 import json
+import os
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,11 +48,15 @@ MODELS = {
     "lasso": (Lasso, ({},)),
     "elastic_net": (ElasticNet, tuple({"l1_ratio": ratio} for ratio in (0.1, 0.25, 0.5, 0.75, 0.9))),
 }
+# Export STORM_JOIN_EXCLUDE_CENSORED=1 before running a model command to fit without lower-bound (censored)
+# peaks, as a sensitivity check. Scored rows keep them; outputs then need their own --output-dir.
+EXCLUDE_CENSORED = os.environ.get("STORM_JOIN_EXCLUDE_CENSORED", "") == "1"
 EXCLUSIONS = (
     "at_or_after_conus_landfall",
     "overlapping_outage_window",
     "untracked_county",
     "feed_gap",
+    "censored_peak",
     "unknown_outcome",
     "no_clean_baseline",
     "missing_customers",
@@ -197,11 +202,19 @@ def exclusion_reason(row):
         flags["overlapping_outage_window"] == "1",
         flags["county_tracked"] == "0",
         bool(row["feed_gap"]),
+        EXCLUDE_CENSORED and row.get("peak_censored") == "1",
         not row["peak_customers_out"],
         not row["background_peak_customers_out"],
         not _positive(row[EXPOSURE]),
     )
     return next((reason for reason, excluded in zip(EXCLUSIONS, checks) if excluded), None)
+
+
+def guard_output_dir(output_dir):
+    """Refuse to write a censored-label sensitivity run over the main results."""
+    if EXCLUDE_CENSORED and Path(output_dir).resolve() == RESULTS.resolve():
+        raise SystemExit("STORM_JOIN_EXCLUDE_CENSORED=1 is a sensitivity check; pass --output-dir so it does not "
+                         "overwrite the main results in storm_join/results")
 
 
 def load_splits(input_path):
@@ -230,6 +243,8 @@ def load_splits(input_path):
             input_storms[split].add(storm)
             audit[split]["input_rows"] += 1
             reason = exclusion_reason(row)
+            if reason == "censored_peak" and split == "test":
+                reason = None  # the sensitivity switch drops censored labels from fitting, never from scoring
             if reason is None:
                 eligible[split].append(row)
             else:
@@ -246,10 +261,19 @@ def load_splits(input_path):
     return eligible, audit, rows_outside_period
 
 
+def capped_excess(row):
+    """Excess peak customers out, capped at customers served: the label every model and policy is scored on.
+
+    EAGLE-I counts occasionally exceed a county's customers where utility reports overlap, so the
+    fraction target is capped at one and the count it implies is capped at customers served.
+    """
+    return min(int(row[TARGET]), int(float(row[EXPOSURE])))
+
+
 def modeling_arrays(rows):
-    """Extract the numerical design, excess peak customers out, and storm weights."""
+    """Extract the numerical design, excess peak customers out capped at customers served, and storm weights."""
     features = np.asarray([features_for(row) for row in rows], dtype=float)
-    target = np.asarray([int(row[TARGET]) for row in rows], dtype=float)
+    target = np.asarray([capped_excess(row) for row in rows], dtype=float)
     if not np.all(np.isfinite(features)) or np.any(features < 0) or np.any(target < 0):
         raise ValueError("Unexpected missing, non-finite, or negative modeling values")
     return features, target, storm_weights([row["storm_id"] for row in rows])
@@ -376,6 +400,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     metrics = run(args.input, args.output_dir)
     test = metrics["test"]
     print("Test storm-balanced RMSE: customers out | fraction of customers served")

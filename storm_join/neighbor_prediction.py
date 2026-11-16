@@ -19,8 +19,8 @@ from sklearn.preprocessing import StandardScaler
 
 from .neighbors import fit_neighbors
 from .regression import (
-    FEATURE_NAMES, RESULTS, TARGET, errors, evaluate_scales, exposure_array, fraction_out,
-    load_splits, modeling_arrays, prediction_rows,
+    FEATURE_NAMES, RESULTS, TARGET, capped_excess, errors, evaluate_scales, exposure_array, fraction_out,
+    guard_output_dir, load_splits, modeling_arrays, prediction_rows,
 )
 
 
@@ -106,7 +106,7 @@ def scenario_rows(split, query_rows, query_exposure, fitting_rows, fit_fraction,
                 "query_fips_code": query["fips_code"],
                 "scenario_storm_id": scenario["storm_id"],
                 "scenario_fips_code": scenario["fips_code"],
-                "scenario_source_excess_customers_out": scenario[TARGET],
+                "scenario_source_excess_customers_out": capped_excess(scenario),
                 "scenario_fraction_out": float(fit_fraction[scenario_index]),
                 "scenario_excess_customers_out": float(fit_fraction[scenario_index] * query_exposure[query_index]),
                 "weight": float(matrix[query_index, scenario_index]),
@@ -188,6 +188,7 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     args = parser.parse_args()
+    guard_output_dir(args.output_dir)
     metrics = run(args.input, args.output_dir)
     print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in metrics["test"]["storm_balanced"].items():

@@ -3,7 +3,12 @@
     "customers_per_crew": 1000,
     "fleet_budget": 25,
     "shortage_cost": 4,
-    "idle_cost": 1
+    "idle_cost": 1,
+    "solver": "python",
+    "scenarios": "neighbor fractions of customers out times the query county's customers served",
+    "unconditional": "covariate-free: the pooled storm-balanced distribution of excess demand for every county; the P = 0 anchor",
+    "size_only": "pooled storm-balanced fractions times each county's customers served",
+    "ties": "equal expected-loss slopes share the remaining fleet in proportion to segment length"
   },
   "splits": {
     "train": {
@@ -14,14 +19,17 @@
       "input_rows": 965,
       "excluded_rows": {
         "at_or_after_conus_landfall": 8,
-        "overlapping_outage_window": 0,
-        "missing_peak": 40,
-        "insufficient_observation_coverage": 751,
-        "missing_population": 0
+        "overlapping_outage_window": 4,
+        "untracked_county": 17,
+        "feed_gap": 27,
+        "censored_peak": 0,
+        "unknown_outcome": 0,
+        "no_clean_baseline": 0,
+        "missing_customers": 0
       },
       "input_storms": 39,
-      "included_rows": 166,
-      "included_storms": 30
+      "included_rows": 909,
+      "included_storms": 37
     },
     "validation": {
       "years": [
@@ -32,13 +40,16 @@
       "excluded_rows": {
         "at_or_after_conus_landfall": 3,
         "overlapping_outage_window": 0,
-        "missing_peak": 1,
-        "insufficient_observation_coverage": 161,
-        "missing_population": 0
+        "untracked_county": 1,
+        "feed_gap": 6,
+        "censored_peak": 0,
+        "unknown_outcome": 0,
+        "no_clean_baseline": 0,
+        "missing_customers": 0
       },
       "input_storms": 14,
-      "included_rows": 105,
-      "included_storms": 11
+      "included_rows": 260,
+      "included_storms": 13
     },
     "test": {
       "years": [
@@ -49,86 +60,98 @@
       "excluded_rows": {
         "at_or_after_conus_landfall": 0,
         "overlapping_outage_window": 0,
-        "missing_peak": 1,
-        "insufficient_observation_coverage": 276,
-        "missing_population": 0
+        "untracked_county": 1,
+        "feed_gap": 7,
+        "censored_peak": 0,
+        "unknown_outcome": 0,
+        "no_clean_baseline": 0,
+        "missing_customers": 0
       },
       "input_storms": 15,
-      "included_rows": 151,
-      "included_storms": 12
+      "included_rows": 420,
+      "included_storms": 15
     }
   },
   "benchmarks": {
     "validation": {
-      "unconditional_loss": 1555.6952782517656,
-      "oracle_loss": 1516.8414545454546
+      "unconditional_loss": 1437.9251118028426,
+      "oracle_loss": 1408.6043076923074
     },
     "test": {
-      "unconditional_loss": 2599.1434924491537,
-      "oracle_loss": 2562.3039999999996
+      "unconditional_loss": 2294.649973109243,
+      "oracle_loss": 2266.7074666666667
     }
   },
   "models": {
     "knn": {
       "parameters": {
-        "k": 15
+        "k": 5
       },
       "validation_candidates": 6,
-      "validation_mean_realized_storm_loss": 1541.0050909090912,
-      "validation_prescriptiveness": 0.3780885879782333,
+      "validation_mean_realized_storm_loss": 1440.110781840488,
+      "validation_prescriptiveness": -0.07454331843716717,
       "validation_weight_points": {
-        "min": 15,
-        "median": 15.0,
-        "max": 15
+        "min": 5,
+        "median": 5.0,
+        "max": 5
       },
-      "test_mean_realized_storm_loss": 2589.4542500000002,
-      "test_prescriptiveness": 0.26301237625698964
+      "test_mean_realized_storm_loss": 2298.769359310072,
+      "test_prescriptiveness": -0.14742364681187836
     },
     "tree": {
       "parameters": {
-        "max_depth": 2,
-        "min_samples_leaf": 10
+        "max_depth": 1,
+        "min_samples_leaf": 3
       },
       "validation_candidates": 20,
-      "validation_mean_realized_storm_loss": 1543.8262727272734,
-      "validation_prescriptiveness": 0.3054784418184386,
+      "validation_mean_realized_storm_loss": 1433.109736559249,
+      "validation_prescriptiveness": 0.16423066793940042,
       "validation_weight_points": {
-        "min": 10,
-        "median": 137.0,
-        "max": 137
+        "min": 82,
+        "median": 827.0,
+        "max": 827
       },
-      "test_mean_realized_storm_loss": 2594.606916666667,
-      "test_prescriptiveness": 0.12314436168598075
+      "test_mean_realized_storm_loss": 2301.3337832416432,
+      "test_prescriptiveness": -0.23919866122732397
     },
     "rf": {
       "parameters": {
         "max_depth": null,
-        "min_samples_leaf": 3,
-        "max_features": 0.5,
+        "min_samples_leaf": 16,
+        "max_features": 0.8,
         "n_estimators": 300
       },
       "validation_candidates": 18,
-      "validation_mean_realized_storm_loss": 1542.5899090909102,
-      "validation_prescriptiveness": 0.3372993417563351,
+      "validation_mean_realized_storm_loss": 1435.5759797534397,
+      "validation_prescriptiveness": 0.08011826826259645,
       "validation_weight_points": {
-        "min": 70,
-        "median": 98.0,
-        "max": 130
+        "min": 172,
+        "median": 459.0,
+        "max": 723
       },
-      "test_mean_realized_storm_loss": 2585.637083333334,
-      "test_prescriptiveness": 0.36662853415967295
+      "test_mean_realized_storm_loss": 2295.9127583083487,
+      "test_prescriptiveness": -0.04519226654561821
     },
     "ridge": {
       "parameters": {
-        "alpha": 3.0
+        "alpha": 1.0
       },
-      "selection_criterion": "storm-balanced forecast RMSE",
+      "selection_criterion": "storm-balanced validation RMSE in customers out",
       "validation_candidates": 10,
       "validation_weight_points": null,
-      "validation_mean_realized_storm_loss": 1545.1498674258632,
-      "validation_prescriptiveness": 0.2714124330622683,
-      "test_mean_realized_storm_loss": 2594.3687595394804,
-      "test_prescriptiveness": 0.12960908504001178
+      "validation_mean_realized_storm_loss": 1433.1146394311234,
+      "validation_prescriptiveness": 0.16406345315716656,
+      "test_mean_realized_storm_loss": 2296.9887669938007,
+      "test_prescriptiveness": -0.083700218137696
+    },
+    "size_only": {
+      "parameters": null,
+      "validation_candidates": 1,
+      "validation_weight_points": null,
+      "validation_mean_realized_storm_loss": 1434.2761151192585,
+      "validation_prescriptiveness": 0.12445077119399205,
+      "test_mean_realized_storm_loss": 2297.6335602187087,
+      "test_prescriptiveness": -0.10677592991155074
     }
   }
 }

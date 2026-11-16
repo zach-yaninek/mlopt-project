@@ -104,7 +104,7 @@ def forecast_check(rows, extreme, storm_names):
     fig, axes = plt.subplots(2, 3, figsize=(12.4, 8.7), sharex=True, sharey=True)
     fig.subplots_adjust(left=0.092, right=0.966, top=0.788, bottom=0.175, wspace=0.18, hspace=0.3)
     heading(fig, "Predicted versus observed peak outages",
-            "Each dot is one held-out county–storm   ·   Peaks net of the pre-storm baseline   ·   Logarithmic above 100")
+            "Each dot is one held-out county–storm   ·   Peaks net of the background peak, capped at customers served   ·   Logarithmic above 100")
     actual = np.array([int(row["actual_excess_customers_out"]) for row in rows])
     max_actual = int(extreme["actual_excess_customers_out"])
     ticks = [0, 100, 1_000, 10_000, 100_000, 1_000_000]
