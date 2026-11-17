@@ -9,6 +9,8 @@ uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m s
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.allocation_backtest
 uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.rolling_evaluation
 uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_rolling
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.rolling_robustness --refit
+uv run --python 3.13 --with-requirements storm_join/requirements.txt --with matplotlib==3.10.7 python -m storm_join.plot_rolling_robustness
 ```
 
 The other charts and the secondary SPO+ experiments follow. The continuous SPO+ experiment takes about an hour. The committed charts use the Inter font, which this environment's matplotlib configuration sets; elsewhere matplotlib falls back to its default font, so regenerated charts differ in typeface, not content.
@@ -125,6 +127,12 @@ SPO+ is a secondary result. For this 4:1 shortage-to-idle loss it is not Fisher-
 - Whole-crew expected-loss plans come from an exact greedy, and whole-crew robust plans from an exact search over the robust program's threshold, which is a finite set for whole crews. Whole-crew CVaR plans are mixed-integer programs solved by HiGHS to a 0.01% relative gap within 60 seconds per storm. At full CVaR weight a second program picks, among plans with the least CVaR, the one with the least expected loss. A solve stopped at the time limit returns its best plan, and the summary counts such storms.
 - Losses count scored counties; crews sent to unscored counties are reported as a share. P uses each setting's mean storm losses. Intervals resample whole test storms, paired across policies. The tail metric is the mean loss of the costliest 20% of test storms, with paired intervals against the unconditional policy. With a scarce fleet much of that tail is shortage no plan avoids, so the same tail is also reported for regret, the loss above perfect foresight. Seasons that cannot be scored, for lack of storms or of an earlier season to choose settings on, are listed with the reason.
 
+## Robustness of the rolling results
+
+`rolling_robustness.py` asks how much the rolling results rest on a few storms, using the per-storm losses the rolling evaluation saved. It drops each scored storm from scoring in turn and recomputes every policy's P, in every setting. It then drops the storms with the largest shares of the covariate-free-to-perfect-foresight gap one at a time and together, with paired storm-resampled intervals. With `--refit` it reruns the rolling evaluation, primary setting only, on the table without each of the three largest, so later seasons' models never see them either; the runs are saved under `results/leave_out/<storm>/` and read back on later runs, which takes a few minutes each.
+
+P pools absolute losses, so a storm counts by its size. The module also reports a storm-normalized P, P_w = Σ w_s (L0_s − L_s) / Σ w_s (L0_s − L*_s), with two weights: the reciprocal of each storm's covariate-free loss, and the reciprocal of its scale, the larger of its fleet and its realized demand. Any policy's loss is at most shortage times demand plus idle times fleet, so the scale bounds every normalized loss; the covariate-free loss does not, and a storm where that policy happened to lose almost nothing can dominate the first version. It adds the median of each storm's own P and every policy's wins, ties and losses against the covariate-free policy, split by whether the fleet binds.
+
 ## Outputs
 
 - `results/roster.csv` lists each storm's decision and roster counties; the extractor reads it.
@@ -137,6 +145,7 @@ SPO+ is a secondary result. For this 4:1 shortage-to-idle loss it is not Fisher-
 - `results/neighbor_metrics.json` contains tuning results, errors by model and storm, and effective scenario counts.
 - `results/rolling_summary.json` records the protocol, each season's selected hyperparameters, and per setting the mean loss, P, and tail loss of every policy with storm-resampled intervals, plus the frontier and whole-crew summaries.
 - `results/rolling_storms.csv` has each test storm's fleet, realized demand, oracle loss, and every policy's loss and unscored crew share, per setting; `rolling_counties.csv` has the primary setting's crews by county; `rolling_frontier.csv` and `rolling_integer.csv` hold the frontier points and whole-crew comparisons by storm.
+- `results/rolling_robustness.json` holds the gap ranking, the leave-one-out ranges and sign flips, the paired intervals with the largest storms dropped, the refits, and the storm-normalized P; `results/rolling_leave_one_out.csv` has every policy's P with each storm dropped, per setting.
 
 ## Tests
 
