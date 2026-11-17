@@ -13,8 +13,10 @@ perfect foresight, so three checks ask how much the conclusions rest on them.
    with paired storm-resampled intervals on what remains.
 2. Leave those storms out of fitting too (``--refit``). The rolling
    evaluation is rerun, primary setting only, on the table without each of
-   them, so later seasons' models never see it either. The runs are saved
-   under `results/leave_out/<storm>/` and read back on later runs.
+   them, so later seasons' models never see it either. The refits use the
+   adopted forecast design, or the original 11-feature design with
+   ``--original``, and must match the design the main run records. The runs
+   are saved under `results/leave_out/<storm>/` and read back on later runs.
 3. Storm-normalized P. P pools absolute losses, so a storm counts by its
    size. Two normalizations make every storm count by its relative gap:
    P_w = sum_s w_s (L0_s - L_s) / sum_s w_s (L0_s - L*_s), with w_s the
@@ -41,7 +43,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .regression import RESULTS
+from .regression import (
+    CANDIDATE_FEATURES, ORIGINAL, RESULTS, candidate_features_path, forecast_entry, resolve_design, sha256,
+)
 from .rolling_evaluation import BOOTSTRAP_DRAWS, POLICIES, SEED
 
 
@@ -241,33 +245,71 @@ def setting_report(entry):
     return report, rows
 
 
-def refit_without(input_path, storm_id, output_dir):
-    """Rerun the rolling evaluation, primary setting only, on the table without one storm."""
+def recorded_design(summary):
+    """The forecast design a saved rolling summary records: its 'design' block's name, or 'original' for a summary
+    without one (the original design keeps the pre-adoption format)."""
+    return (summary.get("design") or {}).get("name", ORIGINAL)
+
+
+def write_rows(path, fields, rows):
+    with Path(path).open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def without_storm(path, storm_id):
+    """The header and rows of a CSV keyed by storm_id, without one storm's rows."""
+    with Path(path).open(newline="", encoding="utf-8-sig") as stream:
+        reader = csv.DictReader(stream)
+        return reader.fieldnames, [row for row in reader if row["storm_id"] != storm_id]
+
+
+def refit_without(input_path, storm_id, output_dir, design=None, features_path=None):
+    """Rerun the rolling evaluation, primary setting only, on the table without one storm.
+
+    ``design`` is the forecast design (the adopted design by default, or 'original'). A design that reads candidate
+    features gets ``features_path`` (default results/candidate_features.csv) without the storm too, since the
+    features must match the table one to one. The saved summary notes the storm and the full inputs it left.
+    """
     from .rolling_evaluation import run
 
-    with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
-        reader = csv.DictReader(stream)
-        fields, rows = reader.fieldnames, [row for row in reader if row["storm_id"] != storm_id]
+    read_path = candidate_features_path(forecast_entry(None, design), features_path)
     with tempfile.TemporaryDirectory() as scratch:
         table = Path(scratch) / "county_storm.csv"
-        with table.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=fields)
-            writer.writeheader()
-            writer.writerows(rows)
-        run(table, Path(scratch), setting_names=["primary"])
+        write_rows(table, *without_storm(input_path, storm_id))
+        features = None
+        if read_path is not None:
+            features = Path(scratch) / "candidate_features.csv"
+            write_rows(features, *without_storm(read_path, storm_id))
+        run(table, Path(scratch), setting_names=["primary"], design=design, features_path=features)
         output_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("rolling_summary.json", "rolling_storms.csv"):
-            shutil.copy(Path(scratch) / name, output_dir / name)
+        summary = json.loads((Path(scratch) / "rolling_summary.json").read_text())
+        summary["refit_without"] = {
+            "storm_id": storm_id, "input": str(input_path), "input_sha256": sha256(input_path),
+            "features": None if read_path is None else str(read_path),
+            "features_sha256": None if read_path is None else sha256(read_path),
+            "note": "the run's own input and features are these files without the storm's rows"}
+        (output_dir / "rolling_summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
+        shutil.copy(Path(scratch) / "rolling_storms.csv", output_dir / "rolling_storms.csv")
 
 
-def refit_report(primary, leave_out_dir):
-    """Compare each saved refit without a storm with dropping that storm from scoring alone."""
+def refit_report(primary, leave_out_dir, design=None):
+    """Compare each saved refit without a storm with dropping that storm from scoring alone.
+
+    With ``design``, the main run's forecast design, a saved refit made with another design is refused.
+    """
     report = {}
     storms, losses, oracle = primary["storms"], primary["losses"], primary["oracle"]
     for directory in sorted(Path(leave_out_dir).glob("AL*")):
         refit = load_storms(directory / "rolling_storms.csv").get("primary")
         if refit is None:
             continue
+        summary_path = directory / "rolling_summary.json"
+        found = recorded_design(json.loads(summary_path.read_text())) if summary_path.exists() else None
+        if design is not None and (found or ORIGINAL) != design:
+            raise ValueError(f"The saved refit without {directory.name} used the {found or ORIGINAL} design and the "
+                             f"main run the {design} design; rerun with --refit")
         keep = np.array([storm["storm_id"] != directory.name for storm in storms])
         if sorted(s["storm_id"] for s in refit["storms"]) != sorted(s["storm_id"] for s, k in zip(storms, keep) if k):
             raise ValueError(f"The refit without {directory.name} scored different storms than the main run")
@@ -275,7 +317,8 @@ def refit_report(primary, leave_out_dir):
         scoring_only = paired_intervals((losses[keep], oracle[keep]), prescriptiveness, np.random.default_rng(SEED))
         refit_values = paired_intervals((refit["losses"], refit["oracle"]), prescriptiveness,
                                         np.random.default_rng(SEED))
-        report[directory.name] = {"storm_name": name, "refit": refit_values, "scoring_only": scoring_only}
+        report[directory.name] = {"storm_name": name, "design": found, "refit": refit_values,
+                                  "scoring_only": scoring_only}
     return report
 
 
@@ -297,10 +340,22 @@ def main():
     parser.add_argument("--refit", action="store_true",
                         help=f"rerun the rolling evaluation without each of the {INFLUENTIAL} storms with the "
                              "largest primary gaps (a few minutes each) before reporting")
+    parser.add_argument("--original", action="store_true",
+                        help="refit with the pre-adoption 11-feature design, for a rolling run made with --original "
+                             "(default: the adopted design)")
+    parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
+                        help="candidate features file the adopted design's refits read")
     args = parser.parse_args()
     data = load_storms(args.results_dir / "rolling_storms.csv")
     saved = json.loads((args.results_dir / "rolling_summary.json").read_text())
+    design = recorded_design(saved)
+    requested = resolve_design(ORIGINAL if args.original else None)
+    if args.refit and requested != design:
+        raise SystemExit(f"{args.results_dir / 'rolling_summary.json'} records the {design} design, so its refits "
+                         f"must use it too, not the {requested} design"
+                         + (": pass --original" if design == ORIGINAL else ": drop --original"))
     report, leave_one_out_rows = {"protocol": __doc__.split("\n\n", 1)[1].strip(), "settings": {}}, []
+    report["design"] = saved.get("design") or {"name": ORIGINAL}
     for name, entry in data.items():
         setting, rows = setting_report(entry)
         for policy, value in setting["prescriptiveness"].items():
@@ -312,9 +367,10 @@ def main():
     leave_out_dir = args.results_dir / LEAVE_OUT.name
     if args.refit:
         for storm in report["settings"]["primary"]["gap_ranking"][:INFLUENTIAL]:
-            print(f"Refitting without {storm['storm_name']} ({storm['storm_id']})", flush=True)
-            refit_without(args.input, storm["storm_id"], leave_out_dir / storm["storm_id"])
-    report["refit_without"] = refit_report(data["primary"], leave_out_dir)
+            print(f"Refitting without {storm['storm_name']} ({storm['storm_id']}), {design} design", flush=True)
+            refit_without(args.input, storm["storm_id"], leave_out_dir / storm["storm_id"], design=requested,
+                          features_path=args.features)
+    report["refit_without"] = refit_report(data["primary"], leave_out_dir, design)
     report = finite(report)
     (args.results_dir / "rolling_robustness.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     with (args.results_dir / "rolling_leave_one_out.csv").open("w", newline="") as stream:

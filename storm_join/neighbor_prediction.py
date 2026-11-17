@@ -6,12 +6,18 @@ storm-balanced error metrics are shared with the regularized regressions.
 Neighbors carry their fraction of customers out. Each scenario rescales that
 fraction to the query county's customers served.
 
+By default the models use the adopted forecast design (regression.py,
+ADOPTED_CANDIDATE): the 11 base columns plus C3's neighbor extras, pw and
+ha_q90, and the metrics record the design and its provenance. ``--original``
+fits the pre-adoption 11 base columns and needs its own --output-dir.
+
 ``--candidate C1`` (C1-C5) fits on that pre-registered candidate's neighbor
-design and writes under storm_join/results/candidates/<ID>/. Runs under
-results/candidates/ skip the 51 MB neighbor_weights.csv, as --skip-weights does.
-The evaluation's no-candidate run writes to results/candidates/baseline
-(--output-dir); there, as in candidate runs, the metrics record the commit and
-the SHA-256 of the input table and the features file.
+design, relative to the original design, and writes under
+storm_join/results/candidates/<ID>/. Runs under results/candidates/ skip the
+51 MB neighbor_weights.csv, as --skip-weights does. The evaluation's
+no-candidate run is the original design, written to results/candidates/baseline
+(--original --output-dir); there, as in candidate runs, the metrics record the
+commit and the SHA-256 of the input table and the features file.
 """
 
 import argparse
@@ -26,10 +32,10 @@ from sklearn.preprocessing import StandardScaler
 
 from .neighbors import fit_neighbors
 from .regression import (
-    CANDIDATE_FEATURES, CANDIDATE_RESULTS, CANDIDATES, RESULTS, TARGET, Design, candidate_entry,
+    CANDIDATE_RESULTS, RESULTS, TARGET, Design, add_design_arguments, adopted_design_record, candidate_entry,
     candidate_features_path, candidate_output_dir, capped_excess, errors, evaluate_scales, exposure_array,
-    fill_report, fraction_out, guard_output_dir, load_splits, modeling_arrays, prediction_rows,
-    records_baseline_provenance, run_provenance,
+    fill_report, forecast_entry, fraction_out, guard_output_dir, load_splits, modeling_arrays, prediction_rows,
+    records_baseline_provenance, requested_design, run_provenance,
 )
 
 
@@ -139,23 +145,25 @@ def skips_weights(output_dir):
     return output == candidates or candidates in output.parents
 
 
-def run(input_path, output_dir, candidate=None, features_path=None, write_weights=True):
+def run(input_path, output_dir, candidate=None, features_path=None, write_weights=True, design=None):
     """Fit and tune on earlier storms, then export validation and test scenarios.
 
-    With a candidate, every model uses its neighbor design: the 11 base columns plus the candidate's neighbor
-    extras, filled from the fitting rows. ``write_weights`` False, or an output under results/candidates/,
-    skips neighbor_weights.csv. A candidate run, and a no-candidate run under results/candidates, records its
-    provenance.
+    By default every model uses the adopted design's neighbor design, the 11 base columns plus its neighbor extras
+    filled from the fitting rows, and the metrics record the design and its provenance; ``design="original"`` uses
+    the 11 base columns. With a candidate, every model uses the candidate's neighbor design, relative to the
+    original design. ``write_weights`` False, or an output under results/candidates/, skips neighbor_weights.csv.
+    A candidate run, and a no-candidate run under results/candidates, records its provenance.
     """
-    guard_output_dir(output_dir, candidate)
+    guard_output_dir(output_dir, candidate, design)
     entry = candidate_entry(candidate)
-    read_path = candidate_features_path(entry, features_path)
+    forecast = forecast_entry(entry, design)
+    read_path = candidate_features_path(forecast, features_path)
     write_weights = write_weights and not skips_weights(output_dir)
     splits, audit, outside = load_splits(input_path, read_path)
     train = splits["train"]
     validation = splits["validation"]
     test = splits["test"]
-    extras = () if entry is None else entry.neighbor
+    extras = () if forecast is None else forecast.neighbor
     train_design = Design.fit(train, extras)
     train_x, train_y, train_storm_weights = modeling_arrays(train, train_design)
     val_x, val_y, val_storm_weights = modeling_arrays(validation, train_design)
@@ -192,8 +200,15 @@ def run(input_path, output_dir, candidate=None, features_path=None, write_weight
         "validation": val_report,
         "test": test_report,
     }
-    if entry is None and records_baseline_provenance(output_dir):
+    if forecast is None and records_baseline_provenance(output_dir):
         metrics["provenance"] = run_provenance(input_path, None, features_path)
+    if entry is None and forecast is not None:
+        metrics["design"] = adopted_design_record(
+            feature_names=list(train_design.feature_names),
+            fills={"train_only": fill_report(train_design, train, {"validation": validation}),
+                   "train_and_validation": fill_report(refit_design, refit, {"test": test})},
+            neighbor_weights_written=write_weights)
+        metrics["provenance"] = run_provenance(input_path, forecast, features_path)
     if entry is not None:
         metrics["candidate"] = {
             **entry.describe(),
@@ -229,15 +244,13 @@ def main():
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="default: storm_join/results, or storm_join/results/candidates/<ID> with --candidate")
-    parser.add_argument("--candidate", choices=list(CANDIDATES), help="pre-registered forecast candidate to run")
-    parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
-                        help="candidate features file (C1-C3 and C5)")
+    add_design_arguments(parser)
     parser.add_argument("--skip-weights", action="store_true", help="do not write the 51 MB neighbor_weights.csv")
     args = parser.parse_args()
     output_dir = args.output_dir or (RESULTS if args.candidate is None else candidate_output_dir(args.candidate))
-    guard_output_dir(output_dir, args.candidate)
+    guard_output_dir(output_dir, args.candidate, requested_design(args))
     metrics = run(args.input, output_dir, candidate=args.candidate, features_path=args.features,
-                  write_weights=not args.skip_weights)
+                  write_weights=not args.skip_weights, design=requested_design(args))
     print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in metrics["test"]["storm_balanced"].items():
         print(f"  {name}: {model_errors['rmse']:,.0f} | {metrics['test']['fraction']['storm_balanced'][name]['rmse']:.4f}")

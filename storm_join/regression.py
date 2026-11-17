@@ -7,14 +7,23 @@ divided by its customers served. A forecast in customers multiplies that
 fraction by customers served. Every storm receives equal total weight when
 fitting scales and coefficients and when measuring forecast error.
 
-Pass ``--candidate C1`` (C1-C5) to run a pre-registered forecast candidate
-(forecast_candidates_plan.json): C1-C3 append candidate columns to the linear
-design, and C4-C5 report a log1p Ridge beside the current models. Candidate
-runs read storm_join/results/candidate_features.csv and write under
-storm_join/results/candidates/<ID>/, never into storm_join/results itself.
-The evaluation's no-candidate run writes to storm_join/results/candidates/baseline
-(--output-dir). Candidate runs, and no-candidate runs under results/candidates,
-record the commit and the SHA-256 of the input table and the features file.
+The models use the adopted forecast design by default: the pre-registered
+evaluation (forecast_candidates_plan.json) adopted candidate C3, so Ridge,
+Lasso and Elastic Net append its linear extras, pw_sq and ha_q90, read from
+storm_join/results/candidate_features.csv (ADOPTED_CANDIDATE below). Such a
+run records the design and its provenance (the commit and the SHA-256 of the
+input table and the features file). ``--original`` runs the pre-adoption
+11-feature design, which needs its own --output-dir: storm_join/results holds
+the adopted design's outputs.
+
+Pass ``--candidate C1`` (C1-C5) to run a pre-registered forecast candidate:
+C1-C3 append candidate columns to the original 11-feature linear design, and
+C4-C5 report a log1p Ridge beside the original models. Candidate runs write
+under storm_join/results/candidates/<ID>/, never into storm_join/results
+itself. The evaluation's no-candidate run is the original design, written to
+storm_join/results/candidates/baseline (--original --output-dir). Candidate
+runs, and no-candidate runs under results/candidates, record the commit and the
+SHA-256 of the input table and the features file.
 """
 
 import argparse
@@ -164,6 +173,21 @@ CANDIDATES = {
     "C5": Candidate("C5", (), (), "log1p", ("ha_q90",)),
 }
 
+# The adopted forecast design, the one place that defines it. The pre-registered evaluation adopted C3 (PW + HX) by
+# Path A with the label 'adopted, not confirmed' (its p-value does not survive Holm at 0.05 across the five
+# candidates), and the combination rule chose C3 for the feature policies and the point forecast; no log1p candidate
+# was adopted (storm_join/results/candidates/report.json, 'candidates' and 'combination'). Main runs use its linear and
+# neighbor designs for every forecast; ``design="original"`` (--original) runs the pre-adoption 11-feature design.
+# Adoption never changes fleet sizing: the 11-feature base Ridge remains the problem definition. The main pipeline
+# never reads results/candidates; the label and source below are recorded in every main output's 'design' block.
+ADOPTED_CANDIDATE = "C3"
+ADOPTION_LABEL = "adopted, not confirmed"
+ADOPTION_SOURCE = ("storm_join/results/candidates/report.json: the pre-registered evaluation of "
+                   "storm_join/forecast_candidates_plan.json adopted C3 by Path A, not confirmed by Holm at 0.05, "
+                   "and its combination chose C3 for the feature policies and the point forecast")
+ADOPTED, ORIGINAL = "adopted", "original"
+DESIGNS = (ADOPTED, ORIGINAL)
+
 
 def candidate_entry(candidate):
     """The registry entry for a candidate ID (or entry); None for the no-candidate baseline."""
@@ -172,6 +196,52 @@ def candidate_entry(candidate):
     if candidate not in CANDIDATES:
         raise ValueError(f"Unknown candidate {candidate!r}; choose from {list(CANDIDATES)}")
     return CANDIDATES[candidate]
+
+
+def resolve_design(design=None, candidate=None):
+    """A run's forecast design, 'adopted' or 'original'.
+
+    Without a candidate, None means the adopted design. A candidate (C1-C5) is defined relative to the original
+    11-feature design, so a candidate run is 'original', and asking for 'adopted' with a candidate is an error.
+    """
+    entry = candidate_entry(candidate)
+    if design is None:
+        return ADOPTED if entry is None else ORIGINAL
+    if design not in DESIGNS:
+        raise ValueError(f"Unknown design {design!r}; choose from {list(DESIGNS)}")
+    if entry is not None and design == ADOPTED:
+        raise ValueError(f"Candidate {entry.id} is defined relative to the original design, not the adopted one")
+    return design
+
+
+def forecast_entry(candidate=None, design=None):
+    """The registry entry whose extras a run's forecasts use: the candidate's in a candidate run, the adopted
+    candidate's (ADOPTED_CANDIDATE) in a main run, and None for the original 11-feature design."""
+    entry = candidate_entry(candidate)
+    return CANDIDATES[ADOPTED_CANDIDATE] if resolve_design(design, entry) == ADOPTED else entry
+
+
+def adopted_design_record(**details):
+    """The 'design' block of a main run's outputs: the adopted candidate, its label, extras and fill rule, that
+    fleets come from the 11-feature base Ridge, and the run's own ``details`` (its feature names and fills)."""
+    entry = CANDIDATES[ADOPTED_CANDIDATE]
+    return {
+        "name": ADOPTED, "candidate": entry.id, "label": ADOPTION_LABEL, "source": ADOPTION_SOURCE,
+        "linear_extras": list(entry.linear), "neighbor_extras": list(entry.neighbor), "point_model": entry.point,
+        "point_extras": list(entry.point_design),
+        "linear_models": "Ridge, Lasso and Elastic Net in regression.py, the Ridge behind the rolling 'ridge' plan, "
+                         "the linear quantile regression behind 'quantile', and the backtest's Ridge point forecast",
+        "neighbor_models": "kNN, CART and the random forest (neighbor_prediction.py, the rolling knn, tree and rf "
+                           "plans, the backtest's neighbor plans) and the joint storm scenarios behind "
+                           "storm_scenarios, cvar_80, cvar_90, cvar_95 and robust",
+        "fill_rule": "pw_peak_kt is never filled; a missing ha_q90_frac takes the storm-weighted median of x_ha_q90 "
+                     "over the fitting rows of the model being fitted (values and counts under 'fills')",
+        "fleets": "every fleet is sized by the 11-feature base Ridge, the problem definition; adoption never changes "
+                  "fleet sizing, the fixed-split backtest's 25-crew budget, or the unconditional, size_only, "
+                  "practitioner and oracle policies",
+        "original_design": "pass --original (design='original') for the pre-adoption 11-feature design",
+        **details,
+    }
 
 
 def attach_candidate_features(rows, path=CANDIDATE_FEATURES):
@@ -495,26 +565,35 @@ def _within(path, folder):
     return path == folder or folder in path.parents
 
 
-def guard_output_dir(output_dir, candidate=None):
-    """Refuse runs that would overwrite the main results in storm_join/results.
+def guard_output_dir(output_dir, candidate=None, design=None):
+    """Refuse runs that would overwrite the main results in storm_join/results, or mix runs of another design in.
 
     A censored-label sensitivity run, and any candidate run, needs its own --output-dir. A candidate run that
     writes inside storm_join/results must use results/candidates/<ID>, and a no-candidate run inside
-    results/candidates must use results/candidates/baseline.
+    results/candidates must use results/candidates/baseline with the original design, the pre-registered
+    evaluation's baseline. storm_join/results itself holds the adopted design's outputs, so an original-design
+    run needs its own --output-dir too.
     """
     output, results = Path(output_dir).resolve(), RESULTS.resolve()
     if EXCLUDE_CENSORED and output == results:
         raise SystemExit("STORM_JOIN_EXCLUDE_CENSORED=1 is a sensitivity check; pass --output-dir so it does not "
                          "overwrite the main results in storm_join/results")
     entry = candidate_entry(candidate)
+    design = resolve_design(design, entry)
     expected = candidate_output_dir(entry).resolve()
     if entry is not None and output == results:
         raise SystemExit(f"Candidate {entry.id} never writes into storm_join/results itself; pass --output-dir "
                          f"{expected}")
+    if entry is None and design == ORIGINAL and output == results:
+        raise SystemExit("storm_join/results holds the adopted design's outputs; the original design needs its own "
+                         f"--output-dir, such as {BASELINE_RESULTS} for the pre-registered evaluation's baseline")
     if (entry is not None and _within(output, results)) or _within(output, CANDIDATE_RESULTS.resolve()):
         if not _within(output, expected):
             raise SystemExit(f"{'Candidate ' + entry.id if entry else 'A no-candidate run'} inside storm_join/results "
                              f"writes to {expected}, not {output}")
+        if entry is None and design != ORIGINAL:
+            raise SystemExit(f"The no-candidate run under {CANDIDATE_RESULTS} is the pre-registered baseline, which "
+                             "uses the original 11-feature design: pass --original")
 
 
 def load_splits(input_path, features_path=None):
@@ -671,9 +750,10 @@ def provenance(input_path, features_path=None, features_read=False):
 
 
 def run_provenance(input_path, entry, features_path=None):
-    """Provenance of a pre-registered run (protocol item 1): the commit and the SHA-256 of the input table and of
-    the candidate features file (``features_path``, default results/candidate_features.csv), whether or not the
-    run reads it."""
+    """Provenance of a pre-registered run (protocol item 1) or of a main run on the adopted design: the commit and
+    the SHA-256 of the input table and of the candidate features file (``features_path``, default
+    results/candidate_features.csv), whether or not the run reads it. ``entry`` is the registry entry whose extras
+    the run's forecasts use (None for the original design)."""
     features = CANDIDATE_FEATURES if features_path is None else Path(features_path)
     return provenance(input_path, features, features_read=entry is not None and bool(entry.extras))
 
@@ -697,18 +777,21 @@ def fill_report(design, fit_rows, other_rows):
             **{f"{name}_rows_filled": design.missing(rows) for name, rows in other_rows.items()}}
 
 
-def run(input_path, output_dir, candidate=None, features_path=None):
+def run(input_path, output_dir, candidate=None, features_path=None, design=None):
     """Tune each model on validation storms, refit, then evaluate test storms once.
 
-    With a candidate, Ridge, Lasso and Elastic Net use its linear design (C1-C3), and C4-C5 add the log1p model,
-    fitted on 2015-2020 for validation and 2015-2022 for test, beside the current models. A candidate run, and a
-    no-candidate run under results/candidates, records its provenance.
+    By default Ridge, Lasso and Elastic Net use the adopted design's linear extras, and the outputs record the design
+    and its provenance; ``design="original"`` fits the pre-adoption 11 base columns. With a candidate, the models use
+    its linear design (C1-C3), relative to the original design, and C4-C5 add the log1p model, fitted on 2015-2020 for
+    validation and 2015-2022 for test, beside the original models. A candidate run, and a no-candidate run under
+    results/candidates, records its provenance.
     """
-    guard_output_dir(output_dir, candidate)
+    guard_output_dir(output_dir, candidate, design)
     entry = candidate_entry(candidate)
-    read_path = candidate_features_path(entry, features_path)
+    forecast = forecast_entry(entry, design)
+    read_path = candidate_features_path(forecast, features_path)
     splits, audit, rows_outside_period = load_splits(input_path, read_path)
-    linear = () if entry is None else entry.linear
+    linear = () if forecast is None else forecast.linear
     train_design = Design.fit(splits["train"], linear)
     train_x, train_y, train_weight = modeling_arrays(splits["train"], train_design)
     val_x, val_y, val_weight = modeling_arrays(splits["validation"], train_design)
@@ -738,13 +821,13 @@ def run(input_path, output_dir, candidate=None, features_path=None):
     test_n = exposure_array(splits["test"])
     test_predictions = predict_models(final_models, test_x)
     log1p_models = {}
-    if entry is not None and entry.point == "log1p":
-        point_train = Design.fit(splits["train"], entry.point_extras)
+    if forecast is not None and forecast.point == "log1p":
+        point_train = Design.fit(splits["train"], forecast.point_extras)
         log1p_models["train_only"] = (point_train, Log1pRidge.fit(
             modeling_arrays(splits["train"], point_train)[0], train_y, train_weight))
         val_predictions["log1p"] = log1p_models["train_only"][1].predict_fraction(
             modeling_arrays(splits["validation"], point_train)[0], val_n)
-        point_refit = Design.fit(refit_rows, entry.point_extras)
+        point_refit = Design.fit(refit_rows, forecast.point_extras)
         log1p_models["train_and_validation"] = (point_refit, Log1pRidge.fit(
             modeling_arrays(refit_rows, point_refit)[0], refit_y, refit_weight))
         test_predictions["log1p"] = log1p_models["train_and_validation"][1].predict_fraction(
@@ -771,8 +854,14 @@ def run(input_path, output_dir, candidate=None, features_path=None):
         "train_and_validation_equations": {name: model.equation(refit_design.feature_names)
                                            for name, model in final_models.items()},
     }
-    if entry is None and records_baseline_provenance(output_dir):
+    if forecast is None and records_baseline_provenance(output_dir):
         metrics["provenance"] = run_provenance(input_path, None, features_path)
+    if entry is None and forecast is not None:
+        metrics["design"] = adopted_design_record(
+            feature_names=list(train_design.feature_names),
+            fills={"train_only": fill_report(train_design, splits["train"], {"validation": splits["validation"]}),
+                   "train_and_validation": fill_report(refit_design, refit_rows, {"test": splits["test"]})})
+        metrics["provenance"] = run_provenance(input_path, forecast, features_path)
     if entry is not None:
         metrics["candidate"] = {
             **entry.describe(),
@@ -808,19 +897,38 @@ def run(input_path, output_dir, candidate=None, features_path=None):
     return metrics
 
 
+def add_design_arguments(parser, candidates=True):
+    """The --original and --features options shared by the model commands, and --candidate where ``candidates``."""
+    parser.add_argument("--original", action="store_true",
+                        help=f"run the pre-adoption 11-feature design instead of the adopted {ADOPTED_CANDIDATE}; it "
+                             "needs its own --output-dir"
+                             + (", such as storm_join/results/candidates/baseline for the pre-registered "
+                                "evaluation's baseline" if candidates else ""))
+    if candidates:
+        parser.add_argument("--candidate", choices=list(CANDIDATES),
+                            help="pre-registered forecast candidate to run, relative to the original design")
+    parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
+                        help="candidate features file, read by the adopted design"
+                             + (" and by C1-C3 and C5" if candidates else ""))
+
+
+def requested_design(args):
+    """The design a command line asks for: 'original' with --original, else None (adopted, or a candidate's)."""
+    return ORIGINAL if args.original else None
+
+
 def main():
     """Run the baseline with the project dataset or a supplied CSV of the same schema."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="default: storm_join/results, or storm_join/results/candidates/<ID> with --candidate")
-    parser.add_argument("--candidate", choices=list(CANDIDATES), help="pre-registered forecast candidate to run")
-    parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
-                        help="candidate features file (C1-C3 and C5)")
+    add_design_arguments(parser)
     args = parser.parse_args()
     output_dir = args.output_dir or (RESULTS if args.candidate is None else candidate_output_dir(args.candidate))
-    guard_output_dir(output_dir, args.candidate)
-    metrics = run(args.input, output_dir, candidate=args.candidate, features_path=args.features)
+    guard_output_dir(output_dir, args.candidate, requested_design(args))
+    metrics = run(args.input, output_dir, candidate=args.candidate, features_path=args.features,
+                  design=requested_design(args))
     test = metrics["test"]
     print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in test["storm_balanced"].items():

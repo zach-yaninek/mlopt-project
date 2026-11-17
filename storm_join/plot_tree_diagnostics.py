@@ -1,5 +1,10 @@
 """Plot the final CART structure and random forest impurity importances.
 
+The trees are refitted on the neighbor design that neighbor_metrics.json
+records: with the adopted C3 design, the 11 base features plus the parametric
+peak wind pw and the routine outage quantile x_ha_q90, read from
+candidate_features.csv. Each refit must reproduce the saved test forecasts.
+
 From the project root, run:
   uv run --python 3.13 --with-requirements storm_join/requirements.txt \
     --with matplotlib==3.10.7 python -m storm_join.plot_tree_diagnostics
@@ -12,9 +17,12 @@ from matplotlib.patches import Patch
 from matplotlib.ticker import PercentFormatter
 
 from .neighbors import fit_neighbors
-from .plot_feature_correlations import LABELS
+from .plot_feature_correlations import LABELS, design_note, saved_design
 from .plot_results import GRID, INK, MUTED, NEIGHBORS, PLOTS, RESULTS, heading, np, plt, style_axis, test_predictions
-from .regression import FEATURE_NAMES, SPLIT_YEARS, exposure_array, fraction_out, load_splits, modeling_arrays
+from .regression import (
+    CANDIDATE_FEATURES, FEATURE_NAMES, SPLIT_YEARS, Design, exposure_array, fraction_out, load_splits,
+    modeling_arrays,
+)
 
 
 BRANCH_FILL = "#ffffff"
@@ -27,6 +35,10 @@ def split_threshold(feature, threshold):
     """Format the split in the feature's displayed units."""
     if feature.startswith(("max_", "initial_")) and feature.endswith("_overlap_share"):
         return f"{threshold:.1%}"
+    if feature == "pw":  # the continuous parametric peak wind
+        return f"{threshold:.1f} kt"
+    if feature in ("pw_sq", "ha_q90"):  # max(PW - 34, 0)² / 100, and log10 of the routine outage q90
+        return f"{threshold:.3f}"
     if feature.endswith("_kt"):
         return f"{threshold:g} kt"
     if feature.endswith("_hours"):
@@ -36,8 +48,9 @@ def split_threshold(feature, threshold):
     return f"{threshold:,.0f}"
 
 
-def cart_tree(model, sample):
-    """Draw every split and terminal mean, with leaves spaced left to right."""
+def cart_tree(model, sample, feature_names=FEATURE_NAMES):
+    """Draw every split and terminal mean, with leaves spaced left to right; ``feature_names`` name the model's
+    columns (the 11 base features unless given)."""
     tree = model.tree_
     positions = {}
     leaf_slots = iter(range(model.get_n_leaves()))
@@ -64,7 +77,7 @@ def cart_tree(model, sample):
             for child in (left, right):
                 child_x, child_depth = positions[child]
                 ax.plot((x, child_x), (depth, child_depth), color=BRANCH_EDGE, linewidth=1.25, zorder=1)
-            feature = FEATURE_NAMES[tree.feature[node]]
+            feature = feature_names[tree.feature[node]]
             threshold = split_threshold(feature, tree.threshold[node])
             label = f"{fill(LABELS[feature], width=21)}\n≤ {threshold}\nn = {count}"
             face, edge = BRANCH_FILL, BRANCH_EDGE
@@ -83,11 +96,12 @@ def cart_tree(model, sample):
     return fig
 
 
-def forest_importance(model, sample):
-    """Plot each feature's normalized squared-error impurity importance."""
+def forest_importance(model, sample, feature_names=FEATURE_NAMES):
+    """Plot each feature's normalized squared-error impurity importance; ``feature_names`` name the model's
+    columns (the 11 base features unless given)."""
     order = np.argsort(-model.feature_importances_, kind="stable")
     scores = model.feature_importances_[order]
-    labels = [LABELS[FEATURE_NAMES[index]] for index in order]
+    labels = [LABELS[feature_names[index]] for index in order]
     y = np.arange(len(labels))
     color = NEIGHBORS["rf"][1]
     fig, ax = plt.subplots(figsize=(11.6, 6.8))
@@ -110,13 +124,15 @@ def forest_importance(model, sample):
 
 
 def main():
-    """Recreate the selected refits and verify them against the saved forecasts."""
+    """Recreate the selected refits on the saved neighbor design and verify them against the saved forecasts."""
     metrics = json.loads((RESULTS / "neighbor_metrics.json").read_text())
-    splits, _, _ = load_splits(RESULTS / "county_storm.csv")
+    names, extras = saved_design(RESULTS / "neighbor_metrics.json")
+    splits, _, _ = load_splits(RESULTS / "county_storm.csv", CANDIDATE_FEATURES if extras else None)
     fit_rows = splits["train"] + splits["validation"]
-    features, customers, _ = modeling_arrays(fit_rows)
+    design = Design.fit(fit_rows, extras)  # the final refit's fills, which its test rows take too
+    features, customers, _ = modeling_arrays(fit_rows, design)
     target = fraction_out(customers, exposure_array(fit_rows))
-    test_features, _, _ = modeling_arrays(splits["test"])
+    test_features, _, _ = modeling_arrays(splits["test"], design)
     saved = test_predictions("neighbor_predictions.csv")
     models = {}
     for name in ("tree", "rf"):
@@ -130,10 +146,13 @@ def main():
     start, end = SPLIT_YEARS["train"].start, SPLIT_YEARS["validation"].stop - 1
     sample = f"{start}–{end} refit   ·   {len(fit_rows)} county–storm rows"
     PLOTS.mkdir(exist_ok=True)
+    note = design_note(extras, "kNN, CART and random forest")
     for name, figure in (
-        ("05_cart_tree.png", cart_tree(models["tree"], sample)),
-        ("06_rf_feature_importance.png", forest_importance(models["rf"], sample)),
+        ("05_cart_tree.png", cart_tree(models["tree"], sample, names)),
+        ("06_rf_feature_importance.png", forest_importance(models["rf"], sample, names)),
     ):
+        if note:
+            figure.text(0.055, 0.008, note, fontsize=9, color=MUTED)
         output = PLOTS / name
         figure.savefig(output, dpi=180)
         plt.close(figure)

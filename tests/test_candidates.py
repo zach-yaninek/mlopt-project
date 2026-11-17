@@ -141,8 +141,11 @@ def table(tmp_path_factory):
     return folder
 
 
-def rolling(folder, name, candidate=None, baseline_dir=None, seasons=SEASONS, setting_names=None, output=None):
-    """A rolling run on the synthetic table in ``folder``, written to ``folder / name`` (or ``output``)."""
+def rolling(folder, name, candidate=None, baseline_dir=None, seasons=SEASONS, setting_names=None, output=None,
+            design=None):
+    """A rolling run on the synthetic table in ``folder``, written to ``folder / name`` (or ``output``).
+
+    ``design`` None is the adopted design without a candidate; the no-candidate baseline passes "original"."""
     output = folder / name if output is None else output
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rolling_evaluation, "GRIDS", SMALL_GRIDS)
@@ -151,13 +154,15 @@ def rolling(folder, name, candidate=None, baseline_dir=None, seasons=SEASONS, se
         patch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 40)
         summary = rolling_evaluation.run(folder / "county_storm.csv", output, seasons=seasons,
                                          setting_names=setting_names, candidate=candidate,
-                                         features_path=folder / "candidate_features.csv", baseline_dir=baseline_dir)
+                                         features_path=folder / "candidate_features.csv", baseline_dir=baseline_dir,
+                                         design=design)
     return summary, output
 
 
 @pytest.fixture(scope="module")
 def baseline(table):
-    return rolling(table, "baseline")
+    """The pre-registered no-candidate run: the original 11-feature design."""
+    return rolling(table, "baseline", design="original")
 
 
 @pytest.fixture(scope="module")
@@ -377,9 +382,10 @@ def test_log1p_ridge_zero_residuals_give_expm1_and_forecasts_are_capped():
 # ------------------------------------------------------------------------------------- rolling evaluation
 
 def test_no_candidate_run_reproduces_the_pre_change_output(baseline):
+    """The original design reproduces the pre-change no-candidate run, in its format too."""
     summary, output = baseline
     assert summary["selections"] == PRE_CHANGE_SELECTIONS  # no new keys without a candidate
-    assert "candidate" not in summary and "provenance" not in summary  # outside results/candidates: the old format
+    assert not {"candidate", "provenance", "design"} & set(summary)  # outside results/candidates: the old format
     storms = read(output / "rolling_storms.csv")
     for name, expected in PRE_CHANGE_SETTINGS.items():
         result = summary["settings_results"][name]
@@ -653,8 +659,8 @@ def test_check_base_budgets_catches_fleets_from_another_forecast(table):
 # ------------------------------------------------------------------------------------- fixed split
 
 def test_regression_candidates(county_storm_csv, candidate_features_csv, tmp_path):
-    base = regression.run(county_storm_csv, tmp_path / "base")
-    assert "candidate" not in base
+    base = regression.run(county_storm_csv, tmp_path / "base", design="original")
+    assert "candidate" not in base and "design" not in base
     first = regression.run(county_storm_csv, tmp_path / "C1", candidate="C1", features_path=candidate_features_csv)
     assert first["feature_names"] == [*regression.FEATURE_NAMES, "pw_sq"]
     assert set(first["test"]["storm_balanced"]) == {"ridge", "lasso", "elastic_net", "intercept_only"}
@@ -695,7 +701,7 @@ def test_regression_candidates(county_storm_csv, candidate_features_csv, tmp_pat
 def test_neighbor_candidate_uses_the_neighbor_design(county_storm_csv, candidate_features_csv, tmp_path,
                                                      monkeypatch):
     monkeypatch.setattr(neighbor_prediction, "GRIDS", SMALL_GRIDS)
-    base = neighbor_prediction.run(county_storm_csv, tmp_path / "base", write_weights=False)
+    base = neighbor_prediction.run(county_storm_csv, tmp_path / "base", write_weights=False, design="original")
     assert "candidate" not in base and not (tmp_path / "base" / "neighbor_weights.csv").exists()
     metrics = neighbor_prediction.run(county_storm_csv, tmp_path / "C3", candidate="C3",
                                       features_path=candidate_features_csv, write_weights=False)
@@ -712,20 +718,30 @@ def test_neighbor_candidate_uses_the_neighbor_design(county_storm_csv, candidate
 def test_the_no_candidate_baseline_records_its_provenance(table, county_storm_csv, candidate_features_csv, tmp_path,
                                                           monkeypatch):
     """Protocol item 1: the no-candidate runs under results/candidates (here a stand-in) record the commit and the
-    SHA-256 of the input table and the features file, which they do not read; elsewhere their format is unchanged."""
+    SHA-256 of the input table and the features file, which they do not read; elsewhere their format is unchanged.
+    After adoption the no-candidate baseline is the original design, and the adopted default is refused there."""
     candidates = tmp_path / "results" / "candidates"
     monkeypatch.setattr(regression, "CANDIDATE_RESULTS", candidates)
     monkeypatch.setattr(regression, "BASELINE_RESULTS", candidates / "baseline")
     monkeypatch.setattr(neighbor_prediction, "GRIDS", SMALL_GRIDS)
     output = candidates / "baseline"
     with pytest.raises(SystemExit):
-        regression.run(county_storm_csv, candidates / "elsewhere", features_path=candidate_features_csv)
+        regression.run(county_storm_csv, candidates / "elsewhere", features_path=candidate_features_csv,
+                       design="original")
+    for module in (regression, neighbor_prediction):  # the adopted default never writes the baseline
+        with pytest.raises(SystemExit, match="original"):
+            module.run(county_storm_csv, output, features_path=candidate_features_csv)
+    with pytest.raises(SystemExit, match="original"):
+        rolling(table, None, seasons=(2023,), setting_names=["primary"], output=output / "rolling")
+    assert not output.exists()
     records = {
-        "regression": regression.run(county_storm_csv, output, features_path=candidate_features_csv)["provenance"],
+        "regression": regression.run(county_storm_csv, output, features_path=candidate_features_csv,
+                                     design="original")["provenance"],
         "neighbor": neighbor_prediction.run(county_storm_csv, output, features_path=candidate_features_csv,
-                                            write_weights=False)["provenance"],
+                                            write_weights=False, design="original")["provenance"],
     }
-    summary, _ = rolling(table, None, seasons=(2023,), setting_names=["primary"], output=output / "rolling")
+    summary, _ = rolling(table, None, seasons=(2023,), setting_names=["primary"], output=output / "rolling",
+                         design="original")
     records["rolling"] = summary["provenance"]
     tables = {"regression": county_storm_csv, "neighbor": county_storm_csv, "rolling": table / "county_storm.csv"}
     features = {"regression": candidate_features_csv, "neighbor": candidate_features_csv,
@@ -735,9 +751,11 @@ def test_the_no_candidate_baseline_records_its_provenance(table, county_storm_cs
         assert record["features_sha256"] == regression.sha256(features[name]) and record["features_read"] is False
         assert record["commit"] and isinstance(record["storm_join_files_changed_since_commit"], list)
     assert "candidate" not in summary and json.loads((output / "regression_metrics.json").read_text())["provenance"]
+    assert "design" not in summary
     assert regression.records_baseline_provenance(output) and not regression.records_baseline_provenance(tmp_path)
-    outside = regression.run(county_storm_csv, tmp_path / "outside", features_path=candidate_features_csv)
-    assert "provenance" not in outside and "candidate" not in outside
+    outside = regression.run(county_storm_csv, tmp_path / "outside", features_path=candidate_features_csv,
+                             design="original")
+    assert not {"provenance", "candidate", "design"} & set(outside)
 
 
 # ------------------------------------------------------------------------------------- output guards
@@ -757,8 +775,23 @@ def test_output_guards_keep_candidate_runs_out_of_the_main_results(tmp_path):
         regression.guard_output_dir(results / "C1", "C1")
     with pytest.raises(SystemExit):
         regression.guard_output_dir(candidates / "C1")  # a no-candidate run never writes into a candidate folder
-    regression.guard_output_dir(candidates / "baseline")
+    with pytest.raises(SystemExit):
+        regression.guard_output_dir(candidates / "C1", design="original")
+    # The pre-registered baseline is the original design; the adopted default never writes there.
+    regression.guard_output_dir(candidates / "baseline", design="original")
+    with pytest.raises(SystemExit, match="original"):
+        regression.guard_output_dir(candidates / "baseline")
+    with pytest.raises(SystemExit, match="original"):
+        regression.guard_output_dir(candidates / "baseline", design="adopted")
+    # storm_join/results holds the adopted design's outputs; the original design needs its own folder.
     regression.guard_output_dir(results)
+    regression.guard_output_dir(results, design="adopted")
+    with pytest.raises(SystemExit, match="adopted design"):
+        regression.guard_output_dir(results, design="original")
+    regression.guard_output_dir(tmp_path / "original", design="original")
+    regression.guard_output_dir(candidates / "C2", "C2", design="original")  # a candidate is the original design
+    with pytest.raises(ValueError, match="relative to the original design"):
+        regression.guard_output_dir(candidates / "C2", "C2", design="adopted")
 
 
 def test_candidate_runs_refuse_storm_join_results_before_any_work(monkeypatch):
@@ -781,5 +814,12 @@ def test_candidate_runs_refuse_storm_join_results_before_any_work(monkeypatch):
         monkeypatch.setattr("sys.argv", ["prog", "--candidate", "C1", "--output-dir", str(results)])
         with pytest.raises(SystemExit):
             module.main()
-    assert stamps() == before and before["rolling_forecasts.csv"] is None
+    # The original design never overwrites the adopted design's main results either.
+    for module in (rolling_evaluation, regression, neighbor_prediction, allocation_backtest):
+        with pytest.raises(SystemExit, match="adopted design"):
+            module.run(results / "county_storm.csv", results, design="original")
+        monkeypatch.setattr("sys.argv", ["prog", "--original"])
+        with pytest.raises(SystemExit, match="adopted design"):
+            module.main()
+    assert stamps() == before
     assert json.loads(json.dumps(regression.CANDIDATES["C5"].describe()))["point_extras"] == ["ha_q90"]

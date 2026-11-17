@@ -53,6 +53,13 @@ paired across policies.
 # writes rolling_forecasts.csv and rolling_reference_crews.csv, the unconditional, size_only and practitioner crews
 # of every setting, against which a candidate run checks those plans county by county. A candidate run, and a
 # no-candidate run under results/candidates, records its provenance in the summary.
+#
+# By default a run uses the adopted design (regression.ADOPTED_CANDIDATE, C3): the ridge and quantile plans use its
+# linear design and the neighbor plans and joint scenarios its neighbor design, exactly as the candidate's own run
+# did, while fleets stay on the 11-feature base Ridge with selections[*]['ridge'], checked in every season;
+# selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge plan. Such a run records the
+# design under 'design' and its provenance, and never reads results/candidates. --original runs the pre-adoption
+# 11-feature design (the pre-registered evaluation's no-candidate baseline) and keeps that run's format.
 
 import argparse
 import csv
@@ -158,7 +165,8 @@ class Block:
 
     ``fit_x`` and ``query_x`` are the 11-column base design, which sizes every fleet. ``linear`` feeds the
     ridge and quantile forecasts, ``neighbor`` the neighbor weights and joint scenarios, and ``point`` the model
-    behind the ridge slot; without a candidate all three are the base design.
+    behind the ridge slot. ``entry`` is the registry entry whose extras they append: a candidate's, the adopted
+    candidate's in a main run, or None for the original design, where all three are the base design.
     """
 
     rosters: dict
@@ -178,18 +186,18 @@ class Block:
     neighbor: DesignArrays
     point: DesignArrays
     fit_excess: np.ndarray
-    candidate: regression.Candidate | None = None
+    entry: regression.Candidate | None = None
     fills: dict | None = None
 
     @classmethod
-    def build(cls, fit_rows, rosters, scored_rows, candidate=None):
-        candidate = regression.candidate_entry(candidate)
+    def build(cls, fit_rows, rosters, scored_rows, entry=None):
+        entry = regression.candidate_entry(entry)
         (fit_x, fraction, prior, crews), (query_x, customers) = forecast_design(fit_rows, rosters)
         rows = [row for counties in rosters.values() for row in counties]
         observed = {(row["storm_id"], row["fips_code"]): float(capped_excess(row)) for row in scored_rows}
         base = DesignArrays(Design(), fit_x, query_x)
-        wanted = {"linear": (), "neighbor": (), "point": ()} if candidate is None else {
-            "linear": candidate.linear, "neighbor": candidate.neighbor, "point": candidate.point_design}
+        wanted = {"linear": (), "neighbor": (), "point": ()} if entry is None else {
+            "linear": entry.linear, "neighbor": entry.neighbor, "point": entry.point_design}
         designs, fills = {(): base}, {}
         for role, extras in wanted.items():
             if extras not in designs:
@@ -205,7 +213,7 @@ class Block:
             observed=np.array([observed.get((row["storm_id"], row["fips_code"]), np.nan) for row in rows]),
             base=base, linear=designs[wanted["linear"]], neighbor=designs[wanted["neighbor"]],
             point=designs[wanted["point"]], fit_excess=np.asarray([capped_excess(row) for row in fit_rows], dtype=float),
-            candidate=candidate, fills=fills,
+            entry=entry, fills=fills,
         )
 
 
@@ -258,8 +266,8 @@ class Season:
     """Fitted models and cached forecasts for one fitting block.
 
     ``budget_fraction`` is the base 11-feature Ridge with choices['ridge']; it sizes every fleet. The ridge
-    plan stocks ``point_fraction``: the same forecast without a candidate, the candidate Ridge on the linear
-    design with choices['ridge_candidate'] (C1-C3), or the log1p Ridge (C4-C5).
+    plan stocks ``point_fraction``: the same forecast in the original design, the Ridge on the linear design with
+    choices['ridge_candidate'] (C1-C3 and the adopted C3), or the log1p Ridge (C4-C5).
     """
 
     def __init__(self, block, validation_rows=None, choices=None):
@@ -271,22 +279,22 @@ class Season:
             block.fit_x, block.fit_fraction, block.fit_prior, validation_rows, block.query_x,
             self.choices.get("ridge"))
         self.point_fraction = self.budget_fraction
-        candidate = block.candidate
-        if candidate is not None and candidate.point == "ridge":
+        entry = block.entry
+        if entry is not None and entry.point == "ridge":
             self.point_fraction, self.choices["ridge_candidate"] = ridge_fraction_forecast(
                 block.linear.fit_x, block.fit_fraction, block.fit_prior, validation_rows, block.linear.query_x,
                 self.choices.get("ridge_candidate"), design=block.linear.design)
-        elif candidate is not None:
+        elif entry is not None:
             self.point_fraction = Log1pRidge.fit(block.point.fit_x, block.fit_excess, block.fit_prior)\
                 .predict_fraction(block.point.query_x, block.customers)
 
     @property
     def ridge_fraction(self):
-        """The base Ridge forecast that sizes the fleets (the ridge plan's forecast without a candidate)."""
+        """The base Ridge forecast that sizes the fleets (the ridge plan's forecast in the original design)."""
         return self.budget_fraction
 
     def check_base_budgets(self):
-        """Fleets must come from the 11-feature base Ridge with choices['ridge'], whatever the candidate."""
+        """Fleets must come from the 11-feature base Ridge with choices['ridge'], whatever the design."""
         block = self.block
         expected, _ = ridge_fraction_forecast(block.base.fit_x, block.fit_fraction, block.fit_prior, None,
                                               block.base.query_x, self.choices["ridge"])
@@ -434,11 +442,11 @@ def robust_worst_case(crews, nominal, deviation, gamma, shortage, idle):
 def select(selection_block, validation_rows):
     """Choose every hyperparameter on the validation season under the primary setting.
 
-    Fleets come from the base Ridge; a candidate's Ridge alpha, neighbor grids, bandwidth, gamma and quantile
-    alpha are chosen on its own designs, whose validation rows take the fitting rows' fills.
+    Fleets come from the base Ridge; a candidate's or the adopted design's Ridge alpha, neighbor grids, bandwidth,
+    gamma and quantile alpha are chosen on its own designs, whose validation rows take the fitting rows' fills.
     """
     season = Season(selection_block, validation_rows)
-    if selection_block.candidate is not None:
+    if selection_block.entry is not None:
         season.check_base_budgets()
         for role, report in selection_block.fills.items():
             report["validation_rows_filled"] = getattr(selection_block, role).design.missing(validation_rows)
@@ -579,19 +587,22 @@ def check_against_baseline(storm_rows, county_rows, reference_rows, baseline_dir
 
 
 def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candidate=None, features_path=None,
-        baseline_dir=None):
+        baseline_dir=None, design=None):
     """Score every policy and setting on each test season after fitting on all earlier seasons.
 
-    ``setting_names`` restricts the run to the named settings, such as ["primary"] for a sensitivity check.
-    ``candidate`` (C1-C5) runs a pre-registered forecast candidate, reading ``features_path`` (default
-    results/candidate_features.csv) when it needs candidate columns. With ``baseline_dir``, a candidate run first
-    checks that its fleets and reference plans equal that no-candidate run's and writes nothing otherwise. A
-    candidate run, and a no-candidate run under results/candidates, records its provenance.
+    ``setting_names`` restricts the run to the named settings, such as ["primary"] for a sensitivity check. By
+    default the forecasts use the adopted design (regression.ADOPTED_CANDIDATE), reading ``features_path`` (default
+    results/candidate_features.csv), and the summary records the design and its provenance; ``design="original"``
+    runs the pre-adoption 11-feature design. ``candidate`` (C1-C5) runs a pre-registered forecast candidate,
+    relative to the original design. With ``baseline_dir``, a candidate run first checks that its fleets and
+    reference plans equal that no-candidate run's and writes nothing otherwise. A candidate run, and a no-candidate
+    run under results/candidates, records its provenance. Fleets always come from the 11-feature base Ridge.
     """
     started = time.time()
     candidate = regression.candidate_entry(candidate)
-    regression.guard_output_dir(output_dir, candidate)
-    read_path = regression.candidate_features_path(candidate, features_path)
+    regression.guard_output_dir(output_dir, candidate, design)
+    forecast = regression.forecast_entry(candidate, design)
+    read_path = regression.candidate_features_path(forecast, features_path)
     with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
     if read_path is not None:
@@ -619,13 +630,13 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
             print(f"{season_year}: skipped, {reason}", flush=True)
             continue
         selection_block = Block.build(selection_fit, group_rosters(rows, [season_year - 1]), validation_rows,
-                                      candidate)
+                                      forecast)
         choices = select(selection_block, validation_rows)
         selections[season_year] = choices
         block = Block.build(final_fit, test_rosters,
-                            [row for row in scored if int(row["season"]) == season_year], candidate)
+                            [row for row in scored if int(row["season"]) == season_year], forecast)
         season = Season(block, choices=choices)
-        if candidate is not None:
+        if forecast is not None:
             season.check_base_budgets()
             fills[season_year] = {"selection": selection_block.fills, "test": block.fills}
         print(f"{season_year}: {len(test_rosters)} storms, {len(block.rows)} counties, choices {choices}", flush=True)
@@ -683,8 +694,17 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
         "integer": integer_summary(integer_rows),
         "seconds": round(time.time() - started, 1),
     }
-    if candidate is None and regression.records_baseline_provenance(output_dir):
+    if forecast is None and regression.records_baseline_provenance(output_dir):
         summary["provenance"] = regression.run_provenance(input_path, None, features_path)
+    if candidate is None and forecast is not None:
+        summary["design"] = regression.adopted_design_record(
+            feature_names={"base": list(FEATURE_NAMES), "linear": [*FEATURE_NAMES, *forecast.linear],
+                           "neighbor": [*FEATURE_NAMES, *forecast.neighbor]},
+            rolling_fleets="11-feature base Ridge with selections[*]['ridge'], checked in every season; "
+                           "selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge "
+                           "plan; rolling_forecasts.csv holds both as current_fraction and candidate_fraction",
+            fills={str(year): value for year, value in fills.items()})
+        summary["provenance"] = regression.run_provenance(input_path, forecast, features_path)
     if candidate is not None:
         summary["candidate"] = {
             **candidate.describe(),
@@ -841,23 +861,21 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="default: storm_join/results, or storm_join/results/candidates/<ID> with --candidate")
     parser.add_argument("--settings", help="comma-separated setting names to run (default: all)")
-    parser.add_argument("--candidate", choices=list(regression.CANDIDATES),
-                        help="pre-registered forecast candidate to run")
-    parser.add_argument("--features", type=Path, default=regression.CANDIDATE_FEATURES,
-                        help="candidate features file (C1-C3 and C5)")
+    regression.add_design_arguments(parser)
     parser.add_argument("--baseline-dir", type=Path, default=regression.BASELINE_RESULTS,
                         help="the no-candidate run whose fleets and reference plans a candidate run must match")
     args = parser.parse_args()
+    design = regression.requested_design(args)
     output_dir = args.output_dir or (RESULTS if args.candidate is None
                                      else regression.candidate_output_dir(args.candidate))
-    regression.guard_output_dir(output_dir, args.candidate)
+    regression.guard_output_dir(output_dir, args.candidate, design)
     if args.candidate is not None and missing_baseline_files(args.baseline_dir):
         raise SystemExit(f"Run the no-candidate baseline into {args.baseline_dir} first (it lacks "
                          f"{', '.join(missing_baseline_files(args.baseline_dir))}); every candidate run checks its "
                          "fleets and reference plans against it")
     summary = run(args.input, output_dir, setting_names=args.settings.split(",") if args.settings else None,
                   candidate=args.candidate, features_path=args.features,
-                  baseline_dir=args.baseline_dir if args.candidate is not None else None)
+                  baseline_dir=args.baseline_dir if args.candidate is not None else None, design=design)
     primary = summary["settings_results"]["primary"]
     print(f"Primary setting, {primary['test_storms']} test storms: P [95% interval]")
     for name, values in primary["policies"].items():

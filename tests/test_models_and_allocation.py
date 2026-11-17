@@ -21,8 +21,9 @@ def test_exclusions_and_fraction_target(county_storm_csv):
     assert np.isclose(weights.sum(), 1)
 
 
-def test_regression_learns_and_reports_both_scales(county_storm_csv, tmp_path):
-    metrics = regression.run(county_storm_csv, tmp_path)
+def test_regression_learns_and_reports_both_scales(county_storm_csv, candidate_features_csv, tmp_path):
+    metrics = regression.run(county_storm_csv, tmp_path, features_path=candidate_features_csv)  # the adopted design
+    assert metrics["feature_names"] == [*regression.FEATURE_NAMES, *regression.CANDIDATES["C3"].linear]
     test = metrics["test"]
     assert set(test["fraction"]["storm_balanced"]) == {"ridge", "lasso", "elastic_net", "intercept_only"}
     assert test["fraction"]["storm_balanced"]["ridge"]["rmse"] < test["fraction"]["storm_balanced"]["intercept_only"]["rmse"]
@@ -36,8 +37,10 @@ def test_regression_learns_and_reports_both_scales(county_storm_csv, tmp_path):
     assert set(metrics["capped_fraction_rows"]) == {"train", "validation", "test"}
 
 
-def test_neighbor_scenarios_rescale_to_query_customers(county_storm_csv, tmp_path):
-    metrics = neighbor_prediction.run(county_storm_csv, tmp_path)
+def test_neighbor_scenarios_rescale_to_query_customers(county_storm_csv, candidate_features_csv, tmp_path):
+    metrics = neighbor_prediction.run(county_storm_csv, tmp_path, features_path=candidate_features_csv)
+    assert metrics["feature_names"] == [*regression.FEATURE_NAMES, *regression.CANDIDATES["C3"].neighbor]
+    assert metrics["design"]["neighbor_weights_written"] is True
     assert metrics["test"]["fraction"]["storm_balanced"]["rf"]["rmse"] < 0.2
     predictions = {}
     with (tmp_path / "neighbor_predictions.csv").open() as stream:
@@ -126,10 +129,13 @@ def test_benchmarks_are_covariate_free_and_size_only():
     assert sized.tolist() == pytest.approx([25 * 4 / 44, 25 * 40 / 44, 2.0])
 
 
-def test_allocation_backtest_runs_with_python_solver(county_storm_csv, tmp_path):
-    allocation_backtest.run(county_storm_csv, tmp_path, solver="python")
+@pytest.mark.parametrize("design", ["adopted", "original"])
+def test_allocation_backtest_runs_with_python_solver(county_storm_csv, candidate_features_csv, tmp_path, design):
+    allocation_backtest.run(county_storm_csv, tmp_path, solver="python", design=design,
+                            features_path=candidate_features_csv)
     summary = json.loads((tmp_path / "expected_allocation_summary.json").read_text())
     assert summary["assumptions"]["solver"] == "python"
+    assert ("design" in summary) == ("provenance" in summary) == (design == "adopted")
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"]
     with (tmp_path / "expected_allocation_counties.csv").open() as stream:
