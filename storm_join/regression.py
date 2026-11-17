@@ -12,6 +12,9 @@ Pass ``--candidate C1`` (C1-C5) to run a pre-registered forecast candidate
 design, and C4-C5 report a log1p Ridge beside the current models. Candidate
 runs read storm_join/results/candidate_features.csv and write under
 storm_join/results/candidates/<ID>/, never into storm_join/results itself.
+The evaluation's no-candidate run writes to storm_join/results/candidates/baseline
+(--output-dir). Candidate runs, and no-candidate runs under results/candidates,
+record the commit and the SHA-256 of the input table and the features file.
 """
 
 import argparse
@@ -640,8 +643,12 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def provenance(input_path, features_path=None):
-    """The commit, tracked storm_join files changed since it, and the SHA-256 of the input table and features."""
+def provenance(input_path, features_path=None, features_read=False):
+    """The commit, tracked storm_join files changed since it, and the SHA-256 of the input table and features.
+
+    ``features_read`` says whether the run read ``features_path``. A run that does not read it still records its
+    hash (None when the file does not exist), so every run of the evaluation names the inputs it belongs to.
+    """
     root = Path(__file__).resolve().parent.parent
 
     def git(*arguments):
@@ -652,13 +659,29 @@ def provenance(input_path, features_path=None):
             return None
 
     changed = git("diff", "--name-only", "HEAD", "--", "storm_join")
+    features = None if features_path is None else Path(features_path)
     return {
         "commit": git("rev-parse", "HEAD"),
         "storm_join_files_changed_since_commit": None if changed is None else changed.split(),
         "input": str(input_path), "input_sha256": sha256(input_path),
-        "features": None if features_path is None else str(features_path),
-        "features_sha256": None if features_path is None else sha256(features_path),
+        "features": None if features is None else str(features),
+        "features_sha256": sha256(features) if features is not None and features.is_file() else None,
+        "features_read": bool(features_read),
     }
+
+
+def run_provenance(input_path, entry, features_path=None):
+    """Provenance of a pre-registered run (protocol item 1): the commit and the SHA-256 of the input table and of
+    the candidate features file (``features_path``, default results/candidate_features.csv), whether or not the
+    run reads it."""
+    features = CANDIDATE_FEATURES if features_path is None else Path(features_path)
+    return provenance(input_path, features, features_read=entry is not None and bool(entry.extras))
+
+
+def records_baseline_provenance(output_dir):
+    """A no-candidate run records its provenance only under results/candidates, where it is the pre-registered
+    baseline; the main results and other runs keep their committed format."""
+    return _within(Path(output_dir).resolve(), CANDIDATE_RESULTS.resolve())
 
 
 def candidate_features_path(entry, features_path=None):
@@ -678,12 +701,13 @@ def run(input_path, output_dir, candidate=None, features_path=None):
     """Tune each model on validation storms, refit, then evaluate test storms once.
 
     With a candidate, Ridge, Lasso and Elastic Net use its linear design (C1-C3), and C4-C5 add the log1p model,
-    fitted on 2015-2020 for validation and 2015-2022 for test, beside the current models.
+    fitted on 2015-2020 for validation and 2015-2022 for test, beside the current models. A candidate run, and a
+    no-candidate run under results/candidates, records its provenance.
     """
     guard_output_dir(output_dir, candidate)
     entry = candidate_entry(candidate)
-    features_path = candidate_features_path(entry, features_path)
-    splits, audit, rows_outside_period = load_splits(input_path, features_path)
+    read_path = candidate_features_path(entry, features_path)
+    splits, audit, rows_outside_period = load_splits(input_path, read_path)
     linear = () if entry is None else entry.linear
     train_design = Design.fit(splits["train"], linear)
     train_x, train_y, train_weight = modeling_arrays(splits["train"], train_design)
@@ -747,10 +771,12 @@ def run(input_path, output_dir, candidate=None, features_path=None):
         "train_and_validation_equations": {name: model.equation(refit_design.feature_names)
                                            for name, model in final_models.items()},
     }
+    if entry is None and records_baseline_provenance(output_dir):
+        metrics["provenance"] = run_provenance(input_path, None, features_path)
     if entry is not None:
         metrics["candidate"] = {
             **entry.describe(),
-            "provenance": provenance(input_path, features_path),
+            "provenance": run_provenance(input_path, entry, features_path),
             "linear_fills": {"train_only": fill_report(train_design, splits["train"],
                                                        {"validation": splits["validation"]}),
                              "train_and_validation": fill_report(refit_design, refit_rows, {"test": splits["test"]})},

@@ -9,6 +9,9 @@ fraction to the query county's customers served.
 ``--candidate C1`` (C1-C5) fits on that pre-registered candidate's neighbor
 design and writes under storm_join/results/candidates/<ID>/. Runs under
 results/candidates/ skip the 51 MB neighbor_weights.csv, as --skip-weights does.
+The evaluation's no-candidate run writes to results/candidates/baseline
+(--output-dir); there, as in candidate runs, the metrics record the commit and
+the SHA-256 of the input table and the features file.
 """
 
 import argparse
@@ -25,7 +28,8 @@ from .neighbors import fit_neighbors
 from .regression import (
     CANDIDATE_FEATURES, CANDIDATE_RESULTS, CANDIDATES, RESULTS, TARGET, Design, candidate_entry,
     candidate_features_path, candidate_output_dir, capped_excess, errors, evaluate_scales, exposure_array,
-    fill_report, fraction_out, guard_output_dir, load_splits, modeling_arrays, prediction_rows, provenance,
+    fill_report, fraction_out, guard_output_dir, load_splits, modeling_arrays, prediction_rows,
+    records_baseline_provenance, run_provenance,
 )
 
 
@@ -140,13 +144,14 @@ def run(input_path, output_dir, candidate=None, features_path=None, write_weight
 
     With a candidate, every model uses its neighbor design: the 11 base columns plus the candidate's neighbor
     extras, filled from the fitting rows. ``write_weights`` False, or an output under results/candidates/,
-    skips neighbor_weights.csv.
+    skips neighbor_weights.csv. A candidate run, and a no-candidate run under results/candidates, records its
+    provenance.
     """
     guard_output_dir(output_dir, candidate)
     entry = candidate_entry(candidate)
-    features_path = candidate_features_path(entry, features_path)
+    read_path = candidate_features_path(entry, features_path)
     write_weights = write_weights and not skips_weights(output_dir)
-    splits, audit, outside = load_splits(input_path, features_path)
+    splits, audit, outside = load_splits(input_path, read_path)
     train = splits["train"]
     validation = splits["validation"]
     test = splits["test"]
@@ -187,10 +192,12 @@ def run(input_path, output_dir, candidate=None, features_path=None, write_weight
         "validation": val_report,
         "test": test_report,
     }
+    if entry is None and records_baseline_provenance(output_dir):
+        metrics["provenance"] = run_provenance(input_path, None, features_path)
     if entry is not None:
         metrics["candidate"] = {
             **entry.describe(),
-            "provenance": provenance(input_path, features_path),
+            "provenance": run_provenance(input_path, entry, features_path),
             "neighbor_fills": {"train_only": fill_report(train_design, train, {"validation": validation}),
                                "train_and_validation": fill_report(refit_design, refit, {"test": test})},
             "neighbor_weights_written": write_weights,

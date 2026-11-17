@@ -133,6 +133,49 @@ SPO+ is a secondary result. For this 4:1 shortage-to-idle loss it is not Fisher-
 
 P pools absolute losses, so a storm counts by its size. The module also reports a storm-normalized P, P_w = Σ w_s (L0_s − L_s) / Σ w_s (L0_s − L*_s), with two weights: the reciprocal of each storm's covariate-free loss, and the reciprocal of its scale, the larger of its fleet and its realized demand. Any policy's loss is at most shortage times demand plus idle times fleet, so the scale bounds every normalized loss; the covariate-free loss does not, and a storm where that policy happened to lose almost nothing can dominate the first version. It adds the median of each storm's own P and every policy's wins, ties and losses against the covariate-free policy, split by whether the fleet binds.
 
+## Pre-registered forecast candidates
+
+`forecast_candidates_plan.md` renders `forecast_candidates_plan.json`, which fixed five forecast candidates, the evaluation protocol and the adoption rule before any candidate was scored on 2023–2025, the unseen holdout; its clarifications follow the plan. A later change is reported as a deviation.
+
+- C1 (PW): the parametric peak county wind of the decision advisory, `pw_peak_kt`. Linear models (Ridge, Lasso, Elastic Net, the rolling `ridge` and `quantile` policies) get max(PW − 34, 0)² / 100 as a 12th column; kNN, CART, the random forest and the joint scenarios get PW itself.
+- C2 (HX): the 0.9 quantile of the county's daily largest customers out, as a fraction of customers served, over the 365 days that end 4 days before the decision, entering every forecast model as log10(min(q, 1) + 10⁻⁴). A row without a valid day takes the storm-weighted median of the fitting rows; no 2015–2025 row needs it.
+- C3: C1 and C2 together.
+- C4 (LOG1P): Ridge on ln(1 + capped excess customers out), alpha 0.001, with a smearing back-transform, for the point rule (the rolling `ridge` policy) only.
+- C5: C4 with the HX column.
+
+Every fleet is still sized by the 11-feature Ridge, and the unconditional, size_only, practitioner and oracle policies never change. `candidate_features.py` computes PW and HX for every roster row from decision-time inputs only; its output, `results/candidate_features.csv`, is committed.
+
+```bash
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.candidate_features
+```
+
+First rerun the current models, with no candidate, into `results/candidates/baseline`; every candidate run is paired with this run, and the neighbor weights are skipped there:
+
+```bash
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.rolling_evaluation --output-dir storm_join/results/candidates/baseline
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.regression --output-dir storm_join/results/candidates/baseline
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.neighbor_prediction --output-dir storm_join/results/candidates/baseline --skip-weights
+```
+
+Then run each candidate; its outputs go to `results/candidates/<ID>`. C4 and C5 change nothing in the neighbor models, so `neighbor_prediction` runs for C1–C3 only. A rolling run takes about 5 minutes and a fixed-split run 1–2 minutes.
+
+```bash
+for id in C1 C2 C3 C4 C5; do
+  uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.rolling_evaluation --candidate $id
+  uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.regression --candidate $id
+done
+for id in C1 C2 C3; do
+  uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.neighbor_prediction --candidate $id
+done
+uv run --python 3.13 --with-requirements storm_join/requirements.txt python -m storm_join.candidate_report
+```
+
+- Candidate runs never write into `storm_join/results` itself, and a no-candidate run inside `results/candidates` must use `results/candidates/baseline`. Runs under `results/candidates` skip the 51 MB `neighbor_weights.csv`.
+- Every rolling run also writes `rolling_forecasts.csv`, each roster county's label and its forecasts (the Ridge that sizes the fleets, the forecast behind the `ridge` plan and the random forest's), and `rolling_reference_crews.csv`, the unconditional, size_only and practitioner crews of every setting.
+- Before writing anything, a candidate's rolling run checks against the baseline (`--baseline-dir`, default `results/candidates/baseline`) that each storm's fleet, scored counties, realized demand and oracle loss, and the three reference plans county by county, are the same within 1e-9 in every setting.
+- Candidate runs, and the no-candidate runs under `results/candidates`, record the commit and the SHA-256 of `county_storm.csv` and `candidate_features.csv` (`provenance` in the summary or metrics).
+- `candidate_report.py` checks every run against the baseline and the inputs it reads, computes the protocol's paired statistics with 2,000 storm resamples per setting and period shared by every candidate, and applies the adoption rule mechanically: Paths A and B, guardrails G1–G3, Holm's 'confirmed' label across the five candidates, the 'forecast improvement, decision-neutral' label, and the combination of adopted candidates. A run whose recorded county table, or the features it read, differ from the files the report reads is refused; runs at another commit or with uncommitted code are listed as deviations, and missing fixed-split runs as warnings. A missing candidate is reported as missing, with a Holm p-value of 1. Where the plan left a choice open, the reading is saved under `interpretations` in `report.json`.
+
 ## Outputs
 
 - `results/roster.csv` lists each storm's decision and roster counties; the extractor reads it.
@@ -146,6 +189,8 @@ P pools absolute losses, so a storm counts by its size. The module also reports 
 - `results/rolling_summary.json` records the protocol, each season's selected hyperparameters, and per setting the mean loss, P, and tail loss of every policy with storm-resampled intervals, plus the frontier and whole-crew summaries.
 - `results/rolling_storms.csv` has each test storm's fleet, realized demand, oracle loss, and every policy's loss and unscored crew share, per setting; `rolling_counties.csv` has the primary setting's crews by county; `rolling_frontier.csv` and `rolling_integer.csv` hold the frontier points and whole-crew comparisons by storm.
 - `results/rolling_robustness.json` holds the gap ranking, the leave-one-out ranges and sign flips, the paired intervals with the largest storms dropped, the refits, and the storm-normalized P; `results/rolling_leave_one_out.csv` has every policy's P with each storm dropped, per setting.
+- `results/candidate_features.csv` holds each roster row's `pw_peak_kt`, `ha_q90_frac`, `ha_valid_days` and `ha_filled` for the pre-registered candidates.
+- `results/candidates/baseline/` and `results/candidates/C1/` to `C5/` hold the no-candidate and candidate runs of the rolling evaluation and the fixed split; `results/candidates/report.json` holds every statistic, test, decision and label, `candidates_decisions.csv` one row per candidate, and `candidates_policies.csv` one row per candidate, setting, policy and period.
 
 ## Tests
 

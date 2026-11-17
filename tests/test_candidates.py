@@ -15,6 +15,7 @@ from sklearn.linear_model import Ridge
 
 from conftest import FIELDS, synthetic_rows, write_candidate_features
 from storm_join import allocation_backtest, neighbor_prediction, regression, rolling_evaluation
+from storm_join.baselines import storm_slices
 from storm_join.regression import CANDIDATES, Design, Log1pRidge
 
 
@@ -140,16 +141,18 @@ def table(tmp_path_factory):
     return folder
 
 
-def rolling(folder, name, candidate=None, baseline_dir=None, seasons=SEASONS, setting_names=None):
+def rolling(folder, name, candidate=None, baseline_dir=None, seasons=SEASONS, setting_names=None, output=None):
+    """A rolling run on the synthetic table in ``folder``, written to ``folder / name`` (or ``output``)."""
+    output = folder / name if output is None else output
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rolling_evaluation, "GRIDS", SMALL_GRIDS)
         patch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None, 1.0))
         patch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1, 2))
         patch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 40)
-        summary = rolling_evaluation.run(folder / "county_storm.csv", folder / name, seasons=seasons,
+        summary = rolling_evaluation.run(folder / "county_storm.csv", output, seasons=seasons,
                                          setting_names=setting_names, candidate=candidate,
                                          features_path=folder / "candidate_features.csv", baseline_dir=baseline_dir)
-    return summary, folder / name
+    return summary, output
 
 
 @pytest.fixture(scope="module")
@@ -376,7 +379,7 @@ def test_log1p_ridge_zero_residuals_give_expm1_and_forecasts_are_capped():
 def test_no_candidate_run_reproduces_the_pre_change_output(baseline):
     summary, output = baseline
     assert summary["selections"] == PRE_CHANGE_SELECTIONS  # no new keys without a candidate
-    assert "candidate" not in summary
+    assert "candidate" not in summary and "provenance" not in summary  # outside results/candidates: the old format
     storms = read(output / "rolling_storms.csv")
     for name, expected in PRE_CHANGE_SETTINGS.items():
         result = summary["settings_results"][name]
@@ -411,6 +414,93 @@ def test_rolling_forecasts_hold_every_roster_county(baseline):
     assert any(row["scored"] == "0" and row["observed_excess_customers_out"] == "" for row in forecasts)
 
 
+def test_reference_crews_hold_every_settings_reference_plans(baseline):
+    """rolling_reference_crews.csv holds the reference plans of every setting and roster county: the primary
+    setting's equal rolling_counties.csv, and every setting's reproduce its storms' losses and unscored shares."""
+    _, output = baseline
+    references, counties = read(output / "rolling_reference_crews.csv"), read(output / "rolling_counties.csv")
+    settings = {setting.name: setting for setting in rolling_evaluation.all_settings()}
+    assert list(references[0]) == ["setting", "season", "storm_id", "fips_code", "unconditional_crews",
+                                   "size_only_crews", "practitioner_crews"]
+    keys = [(row["season"], row["storm_id"], row["fips_code"]) for row in counties]
+    assert [(row["setting"], row["season"], row["storm_id"], row["fips_code"]) for row in references] == [
+        (name, *key) for season in map(str, SEASONS) for name in settings for key in keys if key[0] == season]
+    labels = {(row["season"], row["storm_id"], row["fips_code"]): row for row in counties}
+    for row in references:
+        if row["setting"] == "primary":
+            county = labels[row["season"], row["storm_id"], row["fips_code"]]
+            assert all(row[column] == county[column] for column in rolling_evaluation.REFERENCE_CREW_COLUMNS)
+    storms = {(row["setting"], row["season"], row["storm_id"]): row for row in read(output / "rolling_storms.csv")}
+    assert all(int(storm["scored_counties"]) for storm in storms.values())
+    for (name, season, storm_id), storm in storms.items():
+        setting = settings[name]
+        members = [row for row in references if (row["setting"], row["season"], row["storm_id"]) == (name, season,
+                                                                                                   storm_id)]
+        scored = np.array([labels[season, storm_id, row["fips_code"]]["scored"] == "True" for row in members])
+        demand = np.array([float(labels[season, storm_id, row["fips_code"]]["observed_excess_customers_out"] or 0)
+                           for row in members]) / setting.customers_per_crew
+        for policy in rolling_evaluation.REFERENCE_POLICIES:
+            crews = np.array([float(row[f"{policy}_crews"]) for row in members])
+            residual = demand[scored] - crews[scored]
+            loss = np.sum(setting.shortage * np.maximum(residual, 0) + setting.idle * np.maximum(-residual, 0))
+            assert loss == pytest.approx(float(storm[f"{policy}_loss"]), rel=1e-9, abs=1e-9), (name, storm_id)
+            assert crews[~scored].sum() / crews.sum() == pytest.approx(float(storm[f"{policy}_unscored_share"]),
+                                                                       abs=1e-12)
+
+
+def moved_reference_plan(season, setting, plan):
+    """``plan`` with crews moved between two scored counties of one storm on the same side of their demand: every
+    storm's loss and unscored share stay the same, the plan does not."""
+    demand = season.block.observed / setting.customers_per_crew
+    plan = plan.copy()
+    for rows in storm_slices(season.block.sizes):
+        index = np.arange(len(plan))[rows]
+        scored = index[np.isfinite(demand[index])]
+        for sign, side in ((1, plan[scored] > demand[scored]), (-1, plan[scored] < demand[scored])):
+            if side.sum() >= 2:
+                first, second = scored[side][:2]
+                room = min(abs(plan[first] - demand[first]), abs(plan[second] - demand[second])) / 2
+                plan[first] -= sign * room
+                plan[second] += sign * room
+                return plan
+    raise AssertionError("no storm has two scored counties on the same side of their demand")
+
+
+def test_a_candidate_run_checks_reference_plans_county_by_county_in_every_setting(table, baseline, monkeypatch):
+    """A practitioner plan changed in a non-primary setting, with every storm's loss and unscored share unchanged,
+    passes the per-storm columns but not the reference crews."""
+    original, moved = rolling_evaluation.Season.plans, []
+
+    def plans(self, setting):
+        budgets, result = original(self, setting)
+        if setting.name == "fleet_50pct":
+            changed = moved_reference_plan(self, setting, result["practitioner"])
+            before, after = (rolling_evaluation.storm_losses(self.block, setting, budgets, {"plan": plan})
+                             for plan in (result["practitioner"], changed))
+            for old, new in zip(before, after, strict=True):
+                assert new["plan_loss"] == pytest.approx(old["plan_loss"], rel=1e-12, abs=1e-12)
+                assert new["plan_unscored_share"] == pytest.approx(old["plan_unscored_share"], abs=1e-15)
+            moved.append(float(np.abs(changed - result["practitioner"]).max()))
+            result["practitioner"] = changed
+        return budgets, result
+
+    monkeypatch.setattr(rolling_evaluation.Season, "plans", plans)
+    with pytest.raises(ValueError, match=r"rolling_reference_crews\.csv \('fleet_50pct', '2023'.*practitioner_crews"):
+        rolling(table, "moved", candidate="C4", baseline_dir=baseline[1], seasons=(2023,),
+                setting_names=["primary", "fleet_50pct"])
+    assert moved and moved[0] > 1e-6 and not (table / "moved").exists()
+
+
+def test_a_candidate_run_needs_the_baselines_reference_crews(table, baseline, tmp_path):
+    old = tmp_path / "old_baseline"
+    shutil.copytree(baseline[1], old)
+    (old / "rolling_reference_crews.csv").unlink()
+    with pytest.raises(ValueError, match="lacks rolling_reference_crews.csv"):
+        rolling(table, "refused_old", candidate="C4", baseline_dir=old, seasons=(2023,), setting_names=["primary"])
+    assert rolling_evaluation.missing_baseline_files(old) == ["rolling_reference_crews.csv"]
+    assert rolling_evaluation.missing_baseline_files(baseline[1]) == []
+
+
 @pytest.mark.parametrize("name", list(CANDIDATES))
 def test_candidate_fleets_and_reference_plans_equal_the_no_candidate_run(name, candidate_runs, baseline):
     summary, output = candidate_runs(name)
@@ -426,6 +516,11 @@ def test_candidate_fleets_and_reference_plans_equal_the_no_candidate_run(name, c
     counties, base_counties = read(output / "rolling_counties.csv"), read(base_output / "rolling_counties.csv")
     for row, base in zip(counties, base_counties, strict=True):
         assert all(row[column] == base[column] for column in rolling_evaluation.BASELINE_COUNTY_COLUMNS)
+    # The reference plans, county by county, in all nine settings.
+    assert read(output / "rolling_reference_crews.csv") == read(base_output / "rolling_reference_crews.csv")
+    check = summary["candidate"]["baseline_check"]
+    assert check["reference_crew_settings"] == sorted(setting.name for setting in rolling_evaluation.all_settings())
+    assert check["reference_crew_rows"] == 9 * len(counties)
     for setting, result in summary["settings_results"].items():
         base = base_summary["settings_results"][setting]
         assert result["mean_oracle_loss"] == base["mean_oracle_loss"]
@@ -568,6 +663,7 @@ def test_regression_candidates(county_storm_csv, candidate_features_csv, tmp_pat
     assert first["selected_parameters"]["ridge"] == min(grid, key=lambda item: item["storm_balanced_rmse"])[
         "parameters"]
     assert first["candidate"]["provenance"]["features_sha256"] == regression.sha256(candidate_features_csv)
+    assert first["candidate"]["provenance"]["features_read"] and "provenance" not in base
     header = list(read(tmp_path / "C1" / "regression_predictions.csv")[0])
     assert header == list(read(tmp_path / "base" / "regression_predictions.csv")[0])
 
@@ -590,6 +686,9 @@ def test_regression_candidates(county_storm_csv, candidate_features_csv, tmp_pat
                 float(row["log1p_predicted_fraction_out"]) * float(row["customers_served"]))
         equations = log1p["candidate"]["log1p_equations"]
         assert len(equations["train_and_validation"]["features"]) == (12 if name == "C5" else 11)
+        # C4 reads no candidate column but still records the features file's hash, as every run does.
+        assert log1p["candidate"]["provenance"]["features_read"] == (name == "C5")
+        assert log1p["candidate"]["provenance"]["features_sha256"] == regression.sha256(candidate_features_csv)
     assert "log1p_fills" in log1p["candidate"]
 
 
@@ -608,6 +707,37 @@ def test_neighbor_candidate_uses_the_neighbor_design(county_storm_csv, candidate
     assert neighbor_prediction.skips_weights(regression.CANDIDATE_RESULTS / "C3")
     assert neighbor_prediction.skips_weights(regression.BASELINE_RESULTS)
     assert not neighbor_prediction.skips_weights(tmp_path)
+
+
+def test_the_no_candidate_baseline_records_its_provenance(table, county_storm_csv, candidate_features_csv, tmp_path,
+                                                          monkeypatch):
+    """Protocol item 1: the no-candidate runs under results/candidates (here a stand-in) record the commit and the
+    SHA-256 of the input table and the features file, which they do not read; elsewhere their format is unchanged."""
+    candidates = tmp_path / "results" / "candidates"
+    monkeypatch.setattr(regression, "CANDIDATE_RESULTS", candidates)
+    monkeypatch.setattr(regression, "BASELINE_RESULTS", candidates / "baseline")
+    monkeypatch.setattr(neighbor_prediction, "GRIDS", SMALL_GRIDS)
+    output = candidates / "baseline"
+    with pytest.raises(SystemExit):
+        regression.run(county_storm_csv, candidates / "elsewhere", features_path=candidate_features_csv)
+    records = {
+        "regression": regression.run(county_storm_csv, output, features_path=candidate_features_csv)["provenance"],
+        "neighbor": neighbor_prediction.run(county_storm_csv, output, features_path=candidate_features_csv,
+                                            write_weights=False)["provenance"],
+    }
+    summary, _ = rolling(table, None, seasons=(2023,), setting_names=["primary"], output=output / "rolling")
+    records["rolling"] = summary["provenance"]
+    tables = {"regression": county_storm_csv, "neighbor": county_storm_csv, "rolling": table / "county_storm.csv"}
+    features = {"regression": candidate_features_csv, "neighbor": candidate_features_csv,
+                "rolling": table / "candidate_features.csv"}
+    for name, record in records.items():
+        assert record["input_sha256"] == regression.sha256(tables[name]), name
+        assert record["features_sha256"] == regression.sha256(features[name]) and record["features_read"] is False
+        assert record["commit"] and isinstance(record["storm_join_files_changed_since_commit"], list)
+    assert "candidate" not in summary and json.loads((output / "regression_metrics.json").read_text())["provenance"]
+    assert regression.records_baseline_provenance(output) and not regression.records_baseline_provenance(tmp_path)
+    outside = regression.run(county_storm_csv, tmp_path / "outside", features_path=candidate_features_csv)
+    assert "provenance" not in outside and "candidate" not in outside
 
 
 # ------------------------------------------------------------------------------------- output guards

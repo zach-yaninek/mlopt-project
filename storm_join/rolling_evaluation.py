@@ -50,7 +50,9 @@ paired across policies.
 # forecast_candidates_plan.json) changes the forecasts behind the policies, never the fleets, which always come
 # from the 11-feature Ridge. C1-C3 append columns to the linear design (ridge and quantile) and the neighbor design
 # (knn, tree, rf and the joint scenarios); C4-C5 change only the ridge slot, to a log1p Ridge. Every run also
-# writes rolling_forecasts.csv.
+# writes rolling_forecasts.csv and rolling_reference_crews.csv, the unconditional, size_only and practitioner crews
+# of every setting, against which a candidate run checks those plans county by county. A candidate run, and a
+# no-candidate run under results/candidates, records its provenance in the summary.
 
 import argparse
 import csv
@@ -96,10 +98,15 @@ POLICIES = ("unconditional", "size_only", "practitioner", "ridge", "quantile", *
             *CVAR_LEVELS, "robust")
 # A candidate run must reproduce these no-candidate quantities exactly (protocol item 1).
 REFERENCE_POLICIES = ("unconditional", "size_only", "practitioner")
+REFERENCE_CREW_COLUMNS = tuple(f"{name}_crews" for name in REFERENCE_POLICIES)
 BASELINE_STORM_COLUMNS = ("roster_counties", "scored_counties", "fleet", "realized_demand", "oracle_loss",
                           *(f"{name}_{field}" for name in REFERENCE_POLICIES for field in ("loss", "unscored_share")))
-BASELINE_COUNTY_COLUMNS = ("customers_served", "scored", "observed_excess_customers_out",
-                           *(f"{name}_crews" for name in REFERENCE_POLICIES))
+BASELINE_COUNTY_COLUMNS = ("customers_served", "scored", "observed_excess_customers_out", *REFERENCE_CREW_COLUMNS)
+# The reference plans' crews in every setting, keyed by setting, season, storm and county; rolling_counties.csv
+# holds the primary setting only.
+REFERENCE_CREWS_FILE = "rolling_reference_crews.csv"
+REFERENCE_CREW_KEYS = ("setting", "season", "storm_id", "fips_code")
+BASELINE_FILES = ("rolling_storms.csv", "rolling_counties.csv", REFERENCE_CREWS_FILE)
 BASELINE_TOLERANCE = 1e-9
 
 
@@ -531,29 +538,43 @@ def same_value(left, right, tolerance=BASELINE_TOLERANCE):
         return False
 
 
-def check_against_baseline(storm_rows, county_rows, baseline_dir):
+def missing_baseline_files(baseline_dir):
+    """The files a candidate run checks against that the no-candidate run in ``baseline_dir`` lacks."""
+    return [name for name in BASELINE_FILES if not (Path(baseline_dir) / name).exists()]
+
+
+def check_against_baseline(storm_rows, county_rows, reference_rows, baseline_dir):
     """Raise unless every storm's fleet, scored counties, realized demand, oracle loss and reference plans match the
-    no-candidate run in ``baseline_dir`` (per storm and setting; county crews in the primary setting)."""
+    no-candidate run in ``baseline_dir``, per storm and setting.
+
+    The unconditional, size_only and practitioner plans are compared county by county in every setting
+    (rolling_reference_crews.csv), besides their per-storm losses and unscored shares; the counties' customers and
+    labels come from rolling_counties.csv.
+    """
     baseline_dir = Path(baseline_dir)
-    with (baseline_dir / "rolling_storms.csv").open(newline="") as stream:
-        storms = {(row["setting"], row["season"], row["storm_id"]): row for row in csv.DictReader(stream)}
-    with (baseline_dir / "rolling_counties.csv").open(newline="") as stream:
-        counties = {(row["season"], row["storm_id"], row["fips_code"]): row for row in csv.DictReader(stream)}
+    missing = missing_baseline_files(baseline_dir)
+    if missing:
+        raise ValueError(f"The no-candidate run in {baseline_dir} lacks {', '.join(missing)}; rerun it with this code")
     problems = []
-    for rows, reference, key_fields, columns in (
-            (storm_rows, storms, ("setting", "season", "storm_id"), BASELINE_STORM_COLUMNS),
-            (county_rows, counties, ("season", "storm_id", "fips_code"), BASELINE_COUNTY_COLUMNS)):
+    for rows, name, key_fields, columns in (
+            (storm_rows, "rolling_storms.csv", ("setting", "season", "storm_id"), BASELINE_STORM_COLUMNS),
+            (county_rows, "rolling_counties.csv", ("season", "storm_id", "fips_code"), BASELINE_COUNTY_COLUMNS),
+            (reference_rows, REFERENCE_CREWS_FILE, REFERENCE_CREW_KEYS, REFERENCE_CREW_COLUMNS)):
+        with (baseline_dir / name).open(newline="") as stream:
+            reference = {tuple(row[field] for field in key_fields): row for row in csv.DictReader(stream)}
         for row in rows:
             key = tuple(str(row[field]) for field in key_fields)
             if key not in reference:
-                problems.append(f"{key} is missing from the baseline run")
+                problems.append(f"{name} {key} is missing from the baseline run")
                 continue
-            problems += [f"{key} {column}: {row[column]!r} here, {reference[key][column]!r} in the baseline"
+            problems += [f"{name} {key} {column}: {row[column]!r} here, {reference[key][column]!r} in the baseline"
                          for column in columns if not same_value(row[column], reference[key][column])]
     if problems:
         raise ValueError(f"The candidate run does not reproduce the no-candidate run in {baseline_dir} "
                          f"({len(problems)} differences): " + "; ".join(problems[:5]))
     return {"baseline_dir": str(baseline_dir), "storm_rows": len(storm_rows), "county_rows": len(county_rows),
+            "reference_crew_rows": len(reference_rows),
+            "reference_crew_settings": sorted({row["setting"] for row in reference_rows}),
             "tolerance": BASELINE_TOLERANCE}
 
 
@@ -564,16 +585,17 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     ``setting_names`` restricts the run to the named settings, such as ["primary"] for a sensitivity check.
     ``candidate`` (C1-C5) runs a pre-registered forecast candidate, reading ``features_path`` (default
     results/candidate_features.csv) when it needs candidate columns. With ``baseline_dir``, a candidate run first
-    checks that its fleets and reference plans equal that no-candidate run's and writes nothing otherwise.
+    checks that its fleets and reference plans equal that no-candidate run's and writes nothing otherwise. A
+    candidate run, and a no-candidate run under results/candidates, records its provenance.
     """
     started = time.time()
     candidate = regression.candidate_entry(candidate)
     regression.guard_output_dir(output_dir, candidate)
-    features_path = regression.candidate_features_path(candidate, features_path)
+    read_path = regression.candidate_features_path(candidate, features_path)
     with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
         rows = list(csv.DictReader(stream))
-    if features_path is not None:
-        rows = regression.attach_candidate_features(rows, features_path)
+    if read_path is not None:
+        rows = regression.attach_candidate_features(rows, read_path)
     reasons = [exclusion_reason(row) for row in rows]
     # Lower-bound (censored) labels leave the fitting sets under the sensitivity switch but are still scored.
     eligible = [row for row, reason in zip(rows, reasons) if reason is None]
@@ -582,7 +604,7 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     if not settings:
         raise ValueError(f"No setting is named {setting_names}; choose from {[s.name for s in all_settings()]}")
     storm_rows, county_rows, frontier_rows, integer_rows, selections, skipped = [], [], [], [], {}, {}
-    forecast_rows, fills = [], {}
+    forecast_rows, reference_rows, fills = [], [], {}
     ties = {setting.name: {name: [] for name in (*CVAR_LEVELS, "robust")} for setting in settings}
     for season_year in seasons:
         validation_rows = [row for row in scored if int(row["season"]) == season_year - 1]
@@ -614,6 +636,10 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
                 ties[setting.name][name] += values
             for result, diagnostic in zip(storm_losses(block, setting, budgets, plans), diagnostics, strict=True):
                 storm_rows.append({"setting": setting.name, **result, **diagnostic})
+            reference_rows += [{"setting": setting.name, "season": season_year, "storm_id": row["storm_id"],
+                                "fips_code": row["fips_code"],
+                                **{f"{name}_crews": float(plans[name][index]) for name in REFERENCE_POLICIES}}
+                               for index, row in enumerate(block.rows)]
             if setting is PRIMARY:
                 for index, row in enumerate(block.rows):
                     county_rows.append({
@@ -631,7 +657,7 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
         raise ValueError("No test season had a validation season and earlier fitting seasons")
     baseline_check = None
     if candidate is not None and baseline_dir is not None:
-        baseline_check = check_against_baseline(storm_rows, county_rows, baseline_dir)
+        baseline_check = check_against_baseline(storm_rows, county_rows, reference_rows, baseline_dir)
 
     rng = np.random.default_rng(SEED)
     summary = {
@@ -657,11 +683,13 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
         "integer": integer_summary(integer_rows),
         "seconds": round(time.time() - started, 1),
     }
+    if candidate is None and regression.records_baseline_provenance(output_dir):
+        summary["provenance"] = regression.run_provenance(input_path, None, features_path)
     if candidate is not None:
         summary["candidate"] = {
             **candidate.describe(),
             "fleets": "11-feature base Ridge with selections[*]['ridge'], checked in every season",
-            "provenance": regression.provenance(input_path, features_path),
+            "provenance": regression.run_provenance(input_path, candidate, features_path),
             "baseline_check": baseline_check,
             "fills": {str(year): value for year, value in fills.items()},
         }
@@ -670,6 +698,7 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     write_csv(output_dir / "rolling_storms.csv", storm_rows)
     write_csv(output_dir / "rolling_counties.csv", county_rows)
     write_csv(output_dir / "rolling_forecasts.csv", forecast_rows)
+    write_csv(output_dir / REFERENCE_CREWS_FILE, reference_rows)
     if frontier_rows:
         write_csv(output_dir / "rolling_frontier.csv", frontier_rows)
     if integer_rows:
@@ -822,9 +851,10 @@ def main():
     output_dir = args.output_dir or (RESULTS if args.candidate is None
                                      else regression.candidate_output_dir(args.candidate))
     regression.guard_output_dir(output_dir, args.candidate)
-    if args.candidate is not None and not (args.baseline_dir / "rolling_storms.csv").exists():
-        raise SystemExit(f"Run the no-candidate baseline into {args.baseline_dir} first; every candidate run checks "
-                         "its fleets and reference plans against it")
+    if args.candidate is not None and missing_baseline_files(args.baseline_dir):
+        raise SystemExit(f"Run the no-candidate baseline into {args.baseline_dir} first (it lacks "
+                         f"{', '.join(missing_baseline_files(args.baseline_dir))}); every candidate run checks its "
+                         "fleets and reference plans against it")
     summary = run(args.input, output_dir, setting_names=args.settings.split(",") if args.settings else None,
                   candidate=args.candidate, features_path=args.features,
                   baseline_dir=args.baseline_dir if args.candidate is not None else None)
