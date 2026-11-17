@@ -1,8 +1,9 @@
 """Fit Lecture 10 neighbor-weighted outage forecasts and export scenarios.
 
 Run from the project root with `python -m storm_join.neighbor_prediction`.
-The input, eligibility filters, features, chronological splits, and
-storm-balanced error metrics are shared with the regularized regressions.
+The input, eligibility filters, chronological splits, and storm-balanced
+error metrics are shared with the regularized regressions. The features
+share the 11 base columns; the extras differ by design (below).
 Neighbors carry their fraction of customers out. Each scenario rescales that
 fraction to the query county's customers served.
 
@@ -15,7 +16,7 @@ storm_join/results, or results/candidates/baseline (below).
 ``--candidate C1`` (C1-C5) fits on that pre-registered candidate's neighbor
 design, relative to the original design, and writes under
 storm_join/results/candidates/<ID>/. Runs under results/candidates/ skip the
-51 MB neighbor_weights.csv, as --skip-weights does. The evaluation's
+large neighbor_weights.csv, as --skip-weights does. The evaluation's
 no-candidate run is the original design, written to results/candidates/baseline
 (--original --output-dir); there, as in candidate runs, the metrics record the
 commit and the SHA-256 of the input table and the features file.
@@ -246,7 +247,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="default: storm_join/results, or storm_join/results/candidates/<ID> with --candidate")
     add_design_arguments(parser)
-    parser.add_argument("--skip-weights", action="store_true", help="do not write the 51 MB neighbor_weights.csv")
+    parser.add_argument("--skip-weights", action="store_true", help="do not write the large neighbor_weights.csv")
     args = parser.parse_args()
     output_dir = args.output_dir or (RESULTS if args.candidate is None else candidate_output_dir(args.candidate))
     guard_output_dir(output_dir, args.candidate, requested_design(args))
