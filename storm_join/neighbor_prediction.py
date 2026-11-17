@@ -5,6 +5,10 @@ The input, eligibility filters, features, chronological splits, and
 storm-balanced error metrics are shared with the regularized regressions.
 Neighbors carry their fraction of customers out. Each scenario rescales that
 fraction to the query county's customers served.
+
+``--candidate C1`` (C1-C5) fits on that pre-registered candidate's neighbor
+design and writes under storm_join/results/candidates/<ID>/. Runs under
+results/candidates/ skip the 51 MB neighbor_weights.csv, as --skip-weights does.
 """
 
 import argparse
@@ -19,8 +23,9 @@ from sklearn.preprocessing import StandardScaler
 
 from .neighbors import fit_neighbors
 from .regression import (
-    FEATURE_NAMES, RESULTS, TARGET, capped_excess, errors, evaluate_scales, exposure_array, fraction_out,
-    guard_output_dir, load_splits, modeling_arrays, prediction_rows,
+    CANDIDATE_FEATURES, CANDIDATE_RESULTS, CANDIDATES, RESULTS, TARGET, Design, candidate_entry,
+    candidate_features_path, candidate_output_dir, capped_excess, errors, evaluate_scales, exposure_array,
+    fill_report, fraction_out, guard_output_dir, load_splits, modeling_arrays, prediction_rows, provenance,
 )
 
 
@@ -124,14 +129,31 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def run(input_path, output_dir):
-    """Fit and tune on earlier storms, then export validation and test scenarios."""
-    splits, audit, outside = load_splits(input_path)
+def skips_weights(output_dir):
+    """Runs under results/candidates/ never write neighbor_weights.csv."""
+    output, candidates = Path(output_dir).resolve(), CANDIDATE_RESULTS.resolve()
+    return output == candidates or candidates in output.parents
+
+
+def run(input_path, output_dir, candidate=None, features_path=None, write_weights=True):
+    """Fit and tune on earlier storms, then export validation and test scenarios.
+
+    With a candidate, every model uses its neighbor design: the 11 base columns plus the candidate's neighbor
+    extras, filled from the fitting rows. ``write_weights`` False, or an output under results/candidates/,
+    skips neighbor_weights.csv.
+    """
+    guard_output_dir(output_dir, candidate)
+    entry = candidate_entry(candidate)
+    features_path = candidate_features_path(entry, features_path)
+    write_weights = write_weights and not skips_weights(output_dir)
+    splits, audit, outside = load_splits(input_path, features_path)
     train = splits["train"]
     validation = splits["validation"]
     test = splits["test"]
-    train_x, train_y, train_storm_weights = modeling_arrays(train)
-    val_x, val_y, val_storm_weights = modeling_arrays(validation)
+    extras = () if entry is None else entry.neighbor
+    train_design = Design.fit(train, extras)
+    train_x, train_y, train_storm_weights = modeling_arrays(train, train_design)
+    val_x, val_y, val_storm_weights = modeling_arrays(validation, train_design)
     train_n, val_n = exposure_array(train), exposure_array(validation)
     train_f = fraction_out(train_y, train_n)
     selected, scores, val_weights = select_models(
@@ -139,9 +161,10 @@ def run(input_path, output_dir):
     val_predictions, val_report = score_split(validation, val_y, val_n, train_f, train_storm_weights, val_weights)
 
     refit = train + validation
-    refit_x, refit_y, refit_storm_weights = modeling_arrays(refit)
+    refit_design = Design.fit(refit, extras)
+    refit_x, refit_y, refit_storm_weights = modeling_arrays(refit, refit_design)
     refit_f = fraction_out(refit_y, exposure_array(refit))
-    test_x, test_y, _ = modeling_arrays(test)
+    test_x, test_y, _ = modeling_arrays(test, refit_design)
     test_n = exposure_array(test)
     test_views = feature_views(refit_x, test_x)
     test_weights = {name: fit_weights(name, params, test_views, refit_f) for name, params in selected.items()}
@@ -149,7 +172,7 @@ def run(input_path, output_dir):
     metrics = {
         "target": TARGET,
         "modeled_quantity": "fraction of customers served, capped at one",
-        "feature_names": list(FEATURE_NAMES),
+        "feature_names": list(train_design.feature_names),
         "random_state": SEED,
         "training": "equal row mass within the Lecture 10 neighborhoods, unweighted tree fitting on fractions",
         "knn_distance": "Euclidean distance with fitting-only feature standardization",
@@ -164,20 +187,31 @@ def run(input_path, output_dir):
         "validation": val_report,
         "test": test_report,
     }
+    if entry is not None:
+        metrics["candidate"] = {
+            **entry.describe(),
+            "provenance": provenance(input_path, features_path),
+            "neighbor_fills": {"train_only": fill_report(train_design, train, {"validation": validation}),
+                               "train_and_validation": fill_report(refit_design, refit, {"test": test})},
+            "neighbor_weights_written": write_weights,
+        }
 
     output_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output_dir) as temp:
-        paths = [Path(temp) / f"neighbor_{name}" for name in ("predictions.csv", "weights.csv", "metrics.json")]
-        write_csv(paths[0], chain(
+        paths = {name: Path(temp) / f"neighbor_{name}" for name in ("predictions.csv", "weights.csv", "metrics.json")}
+        write_csv(paths["predictions.csv"], chain(
             prediction_rows("validation", validation, val_y, val_n, val_predictions),
             prediction_rows("test", test, test_y, test_n, test_predictions),
         ))
-        write_csv(paths[1], chain(
-            scenario_rows("validation", validation, val_n, train, train_f, val_weights),
-            scenario_rows("test", test, test_n, refit, refit_f, test_weights),
-        ))
-        paths[2].write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        for path in paths:
+        if write_weights:
+            write_csv(paths["weights.csv"], chain(
+                scenario_rows("validation", validation, val_n, train, train_f, val_weights),
+                scenario_rows("test", test, test_n, refit, refit_f, test_weights),
+            ))
+        else:
+            del paths["weights.csv"]
+        paths["metrics.json"].write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for path in paths.values():
             path.replace(output_dir / path.name)
     return metrics
 
@@ -186,10 +220,17 @@ def main():
     """Fit all three methods and print the held-out RMSE."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
-    parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    parser.add_argument("--output-dir", type=Path, default=None,
+                        help="default: storm_join/results, or storm_join/results/candidates/<ID> with --candidate")
+    parser.add_argument("--candidate", choices=list(CANDIDATES), help="pre-registered forecast candidate to run")
+    parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
+                        help="candidate features file (C1-C3 and C5)")
+    parser.add_argument("--skip-weights", action="store_true", help="do not write the 51 MB neighbor_weights.csv")
     args = parser.parse_args()
-    guard_output_dir(args.output_dir)
-    metrics = run(args.input, args.output_dir)
+    output_dir = args.output_dir or (RESULTS if args.candidate is None else candidate_output_dir(args.candidate))
+    guard_output_dir(output_dir, args.candidate)
+    metrics = run(args.input, output_dir, candidate=args.candidate, features_path=args.features,
+                  write_weights=not args.skip_weights)
     print("Test storm-balanced RMSE: customers out | fraction of customers served")
     for name, model_errors in metrics["test"]["storm_balanced"].items():
         print(f"  {name}: {model_errors['rmse']:,.0f} | {metrics['test']['fraction']['storm_balanced'][name]['rmse']:.4f}")

@@ -27,7 +27,7 @@ import numpy as np
 
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    ALPHAS, RESULTS, SPLIT_YEARS, capped_excess, errors, exposure_array, features_for, fraction_out,
+    ALPHAS, RESULTS, SPLIT_YEARS, Design, capped_excess, errors, exposure_array, fraction_out,
     guard_output_dir, load_splits, modeling_arrays, prepare_fit,
 )
 
@@ -43,7 +43,12 @@ SOLVER = Path(__file__).with_name("solve_expected_allocation.jl")
 def forecast_rosters(input_path, years):
     """Group every forecast row by advisory and sort counties by FIPS."""
     with input_path.open(newline="", encoding="utf-8-sig") as stream:
-        rows = [row for row in csv.DictReader(stream) if int(row["season"]) in years]
+        return group_rosters(csv.DictReader(stream), years)
+
+
+def group_rosters(rows, years):
+    """Group the rows of the given seasons by advisory, as forecast_rosters does for a file."""
+    rows = [row for row in rows if int(row["season"]) in years]
     rows.sort(key=lambda row: (row["decision_issued_utc"], row["storm_id"], row["fips_code"]))
     rosters = {
         key: list(group)
@@ -54,19 +59,22 @@ def forecast_rosters(input_path, years):
     return {storm_id: counties for (_, storm_id), counties in rosters.items()}
 
 
-def forecast_design(fit_rows, rosters):
+def forecast_design(fit_rows, rosters, extras=()):
     """Align fitting arrays with the full query roster and verify chronology.
 
     Returns the fitting features, fractions of customers out, storm weights,
     and excess demand in crews, then the query features and customers served.
+    ``extras`` appends candidate columns after the 11 base columns, with any
+    fill fixed on the fitting rows; the default is the base design.
     """
     query_rows = [row for counties in rosters.values() for row in counties]
     latest_outcome = max(datetime.fromisoformat(row["outage_window_end_exclusive_utc"]) for row in fit_rows)
     first_query = min(datetime.fromisoformat(row["decision_issued_utc"]) for row in query_rows)
     if latest_outcome > first_query or {row["storm_id"] for row in fit_rows} & rosters.keys():
         raise ValueError("Each fitting outcome must close before the query block and belong to a prior storm")
-    features, customers, prior = modeling_arrays(fit_rows)
-    query_x = np.asarray([features_for(row) for row in query_rows])
+    design = Design.fit(fit_rows, extras)
+    features, customers, prior = modeling_arrays(fit_rows, design)
+    query_x = design.matrix(query_rows)
     fraction = fraction_out(customers, exposure_array(fit_rows))
     return (features, fraction, prior, customers / CUSTOMERS_PER_CREW), (query_x, exposure_array(query_rows))
 
@@ -198,11 +206,15 @@ def point_forecast_dispatch(forecast, rosters):
     ])
 
 
-def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, query_x, parameters=None):
-    """Fit Ridge on fractions, choosing alpha by validation RMSE in customers out unless given."""
+def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, query_x, parameters=None, design=None):
+    """Fit Ridge on fractions, choosing alpha by validation RMSE in customers out unless given.
+
+    ``design`` is the fitted Design behind ``fit_x`` and ``query_x``; the validation rows use it too, with the
+    fitting rows' fills. The default is the 11-column base design.
+    """
     fit = prepare_fit(fit_x, fit_fraction, prior)
     if parameters is None:
-        val_x, val_y, val_weights = modeling_arrays(eligible_validation)
+        val_x, val_y, val_weights = modeling_arrays(eligible_validation, design)
         val_n = exposure_array(eligible_validation)
         parameters = min(
             ({"alpha": alpha} for alpha in ALPHAS),
