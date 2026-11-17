@@ -32,7 +32,7 @@ def robustness_chart(report):
     height = 2.5 + 0.40 * len(entries)
     fig, (left, right) = plt.subplots(1, 2, figsize=(12.4, height), sharey=True,
                                       gridspec_kw={"width_ratios": (1.15, 1)})
-    fig.subplots_adjust(left=0.205, right=0.86, top=1 - 1.6 / height, bottom=0.62 / height, wspace=0.08)
+    fig.subplots_adjust(left=0.205, right=0.86, top=1 - 1.6 / height, bottom=1.1 / height, wspace=0.08)
     heading(fig, "How much rests on a few storms",
             f"Rolling-origin test · {primary['test_storms']} storms · fleet 25% of the decision-time forecast · "
             f"{primary['storms_for_half_the_gap']} storms hold half the gap")
@@ -74,7 +74,7 @@ def robustness_chart(report):
                    fontsize=8.5, color=MUTED)
     left.set_xlabel("Coefficient P", color=MUTED, fontsize=10)
     right.set_xlabel("Coefficient P, storm-normalized, with 95% interval", color=MUTED, fontsize=10)
-    fig.text(0.055, 0.22 / height, "Bars: smallest to largest P with one storm dropped from scoring. Dots: P on all "
+    fig.text(0.055, 0.25 / height, "Bars: smallest to largest P with one storm dropped from scoring. Dots: P on all "
              "storms. Right: each storm's losses divided by the larger of its fleet and its realized demand.",
              fontsize=9, color=MUTED)
     return fig
