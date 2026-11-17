@@ -9,7 +9,8 @@ fraction to the query county's customers served.
 By default the models use the adopted forecast design (regression.py,
 ADOPTED_CANDIDATE): the 11 base columns plus C3's neighbor extras, pw and
 ha_q90, and the metrics record the design and its provenance. ``--original``
-fits the pre-adoption 11 base columns and needs its own --output-dir.
+fits the pre-adoption 11 base columns and needs an --output-dir outside
+storm_join/results, or results/candidates/baseline (below).
 
 ``--candidate C1`` (C1-C5) fits on that pre-registered candidate's neighbor
 design, relative to the original design, and writes under

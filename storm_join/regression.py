@@ -12,9 +12,12 @@ evaluation (forecast_candidates_plan.json) adopted candidate C3, so Ridge,
 Lasso and Elastic Net append its linear extras, pw_sq and ha_q90, read from
 storm_join/results/candidate_features.csv (ADOPTED_CANDIDATE below). Such a
 run records the design and its provenance (the commit and the SHA-256 of the
-input table and the features file). ``--original`` runs the pre-adoption
-11-feature design, which needs its own --output-dir: storm_join/results holds
-the adopted design's outputs.
+input table and the features file). A features file whose sidecar
+(candidate_features.json, written by `python -m storm_join.candidate_features`)
+records another input table, or another features file, is refused before any
+work. ``--original`` runs the pre-adoption 11-feature design, which needs an
+--output-dir outside storm_join/results: storm_join/results and its folders
+hold the adopted design's outputs.
 
 Pass ``--candidate C1`` (C1-C5) to run a pre-registered forecast candidate:
 C1-C3 append candidate columns to the original 11-feature linear design, and
@@ -44,6 +47,8 @@ from sklearn.linear_model import ElasticNet, Lasso, Ridge
 RESULTS = Path(__file__).resolve().parent / "results"
 CANDIDATE_RESULTS = RESULTS / "candidates"
 BASELINE_RESULTS = CANDIDATE_RESULTS / "baseline"
+# The saved censored-label sensitivity run (STORM_JOIN_EXCLUDE_CENSORED=1, primary setting), which notebook 04 reads.
+SENSITIVITY_RESULTS = RESULTS / "sensitivity_censored"
 CANDIDATE_FEATURES = RESULTS / "candidate_features.csv"
 FEATURE_NAMES = (
     "log_customers_served",
@@ -244,10 +249,63 @@ def adopted_design_record(**details):
     }
 
 
+def features_sidecar(path):
+    """Where candidate_features.py records what a features file was built from: next to it, same stem, .json."""
+    return Path(path).with_suffix(".json")
+
+
+def check_candidate_features(input_path, features_path):
+    """Refuse a candidate features file that is stale for the table ``input_path``.
+
+    candidate_features.py writes a sidecar next to its output (features_sidecar) with the SHA-256 of the
+    county_storm.csv it read and of the features file it wrote. When the sidecar exists, both must match the files
+    given here: otherwise the features were built from another table, or the file changed after it was built, and
+    the run stops before any work. A features file without a sidecar (a synthetic table) is not checked. Returns
+    the sidecar's record, or None without one.
+    """
+    features = Path(features_path)
+    sidecar = features_sidecar(features)
+    if not sidecar.is_file() or not features.is_file():
+        return None
+    try:
+        record = json.loads(sidecar.read_text(encoding="utf-8"))
+    except ValueError:
+        record = None
+    record = record if isinstance(record, dict) else {}
+    table, written = sha256(input_path), sha256(features)
+    problems = []
+    if record.get("input_sha256") != table:
+        problems.append(f"it was built from a table with SHA-256 {record.get('input_sha256')}, but {input_path} has "
+                        f"SHA-256 {table}")
+    if record.get("features_sha256") != written:
+        problems.append(f"the file changed after it was built (SHA-256 {written}, recorded "
+                        f"{record.get('features_sha256')})")
+    if problems:
+        command = "python -m storm_join.candidate_features"
+        if Path(input_path).resolve() != (RESULTS / "county_storm.csv").resolve():
+            command += f" --input {input_path}"
+        if features.resolve() != CANDIDATE_FEATURES.resolve():
+            command += f" --output {features}"
+        raise ValueError(f"Stale candidate features {features} (sidecar {sidecar}): {'; '.join(problems)}. Rerun "
+                         f"`{command}` to rebuild them from this table")
+    return record
+
+
+def read_table(input_path, features_path=None):
+    """The rows of a county-storm table. With ``features_path``, each row also carries that file's candidate feature
+    columns, once check_candidate_features has confirmed the file was built from this table."""
+    if features_path is not None:
+        check_candidate_features(input_path, features_path)
+    with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
+        rows = list(csv.DictReader(stream))
+    return rows if features_path is None else attach_candidate_features(rows, features_path)
+
+
 def attach_candidate_features(rows, path=CANDIDATE_FEATURES):
     """Return copies of ``rows`` carrying the candidate feature columns of ``path``.
 
-    The (storm_id, fips_code) keys of the rows and of the file must match one to one.
+    The (storm_id, fips_code) keys of the rows and of the file must match one to one. Read a table with
+    read_table, which also checks the file's sidecar against the table.
     """
     with Path(path).open(newline="", encoding="utf-8-sig") as stream:
         reader = csv.DictReader(stream)
@@ -571,8 +629,11 @@ def guard_output_dir(output_dir, candidate=None, design=None):
     A censored-label sensitivity run, and any candidate run, needs its own --output-dir. A candidate run that
     writes inside storm_join/results must use results/candidates/<ID>, and a no-candidate run inside
     results/candidates must use results/candidates/baseline with the original design, the pre-registered
-    evaluation's baseline. storm_join/results itself holds the adopted design's outputs, so an original-design
-    run needs its own --output-dir too.
+    evaluation's baseline. Everywhere else, storm_join/results and every folder in it (sensitivity_censored,
+    leave_out and any other) hold the adopted design's outputs, so an original-design run writes outside
+    storm_join/results or into results/candidates/baseline, nowhere else. results/sensitivity_censored holds the
+    censored-label sensitivity run, so only a run with STORM_JOIN_EXCLUDE_CENSORED=1 writes there: without the switch
+    (the prefix forgotten) a run would silently replace it with an ordinary fit.
     """
     output, results = Path(output_dir).resolve(), RESULTS.resolve()
     if EXCLUDE_CENSORED and output == results:
@@ -584,9 +645,6 @@ def guard_output_dir(output_dir, candidate=None, design=None):
     if entry is not None and output == results:
         raise SystemExit(f"Candidate {entry.id} never writes into storm_join/results itself; pass --output-dir "
                          f"{expected}")
-    if entry is None and design == ORIGINAL and output == results:
-        raise SystemExit("storm_join/results holds the adopted design's outputs; the original design needs its own "
-                         f"--output-dir, such as {BASELINE_RESULTS} for the pre-registered evaluation's baseline")
     if (entry is not None and _within(output, results)) or _within(output, CANDIDATE_RESULTS.resolve()):
         if not _within(output, expected):
             raise SystemExit(f"{'Candidate ' + entry.id if entry else 'A no-candidate run'} inside storm_join/results "
@@ -594,13 +652,34 @@ def guard_output_dir(output_dir, candidate=None, design=None):
         if entry is None and design != ORIGINAL:
             raise SystemExit(f"The no-candidate run under {CANDIDATE_RESULTS} is the pre-registered baseline, which "
                              "uses the original 11-feature design: pass --original")
+    elif entry is None and design == ORIGINAL and _within(output, results):
+        raise SystemExit(f"storm_join/results and every folder in it hold the adopted design's outputs, so the original "
+                         f"design never writes to {output}; pass an --output-dir outside storm_join/results, or "
+                         f"{BASELINE_RESULTS} for the pre-registered evaluation's baseline")
+    if not EXCLUDE_CENSORED and _within(output, SENSITIVITY_RESULTS.resolve()):
+        raise SystemExit(f"{SENSITIVITY_RESULTS} holds the censored-label sensitivity run, fitted without the "
+                         "lower-bound labels; set STORM_JOIN_EXCLUDE_CENSORED=1 for that command, or pass another "
+                         "--output-dir")
+
+
+def guard_outside_candidates(path, command):
+    """Refuse ``path`` inside results/candidates for ``command``, which takes no part in the pre-registered evaluation.
+
+    results/candidates holds that evaluation's frozen runs. Only regression, neighbor_prediction and
+    rolling_evaluation write there, into its baseline and candidate folders (guard_output_dir); every other command
+    refuses the whole folder before any work.
+    """
+    if _within(Path(path).resolve(), CANDIDATE_RESULTS.resolve()):
+        raise SystemExit(f"{command} never writes inside {CANDIDATE_RESULTS}, which holds the pre-registered "
+                         "evaluation's runs (only regression, neighbor_prediction and rolling_evaluation write there); "
+                         f"pass a folder outside it, not {path}")
 
 
 def load_splits(input_path, features_path=None):
     """Load county–storm rows and audit all filters without changing the source.
 
     With ``features_path``, every row first gets the candidate feature columns of that file, whose keys must
-    match the whole input table one to one.
+    match the whole input table one to one and whose sidecar, if any, must name this table (read_table).
     """
     year_to_split = {year: split for split, years in SPLIT_YEARS.items() for year in years}
     eligible = {split: [] for split in SPLIT_YEARS}
@@ -612,10 +691,7 @@ def load_splits(input_path, features_path=None):
     storm_seasons = {}
     seen_keys = set()
     rows_outside_period = 0
-    with input_path.open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream))
-    if features_path is not None:
-        rows = attach_candidate_features(rows, features_path)
+    rows = read_table(input_path, features_path)
     for row in rows:
         storm, year = row["storm_id"], int(row["season"])
         key = (storm, row["fips_code"])
@@ -901,15 +977,16 @@ def add_design_arguments(parser, candidates=True):
     """The --original and --features options shared by the model commands, and --candidate where ``candidates``."""
     parser.add_argument("--original", action="store_true",
                         help=f"run the pre-adoption 11-feature design instead of the adopted {ADOPTED_CANDIDATE}; it "
-                             "needs its own --output-dir"
-                             + (", such as storm_join/results/candidates/baseline for the pre-registered "
-                                "evaluation's baseline" if candidates else ""))
+                             "needs an --output-dir outside storm_join/results"
+                             + (", or storm_join/results/candidates/baseline for the pre-registered evaluation's "
+                                "baseline" if candidates else ""))
     if candidates:
         parser.add_argument("--candidate", choices=list(CANDIDATES),
                             help="pre-registered forecast candidate to run, relative to the original design")
     parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
                         help="candidate features file, read by the adopted design"
-                             + (" and by C1-C3 and C5" if candidates else ""))
+                             + (" and by C1-C3 and C5" if candidates else "")
+                             + "; refused if its sidecar (same stem, .json) names another input table or file")
 
 
 def requested_design(args):

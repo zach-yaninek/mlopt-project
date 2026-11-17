@@ -18,8 +18,10 @@ The forecast policies use the adopted forecast design by default
 neighbor design, the Ridge point forecast its linear design. The 25-crew
 budget and the size-only, unconditional and perfect-foresight policies do not
 depend on the design. ``--original`` runs the pre-adoption 11-feature design
-and needs its own --output-dir. The SPO+ experiments import this module's
-helpers with their 11-feature defaults, which adoption does not change.
+and needs an --output-dir outside storm_join/results. The backtest takes no
+part in the pre-registered evaluation, so it refuses any output folder inside
+results/candidates. The SPO+ experiments import this module's helpers with
+their 11-feature defaults, which adoption does not change.
 """
 
 import argparse
@@ -35,10 +37,9 @@ import numpy as np
 
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    ALPHAS, RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record,
-    attach_candidate_features, candidate_features_path, capped_excess, errors, exposure_array, fill_report,
-    forecast_entry, fraction_out, guard_output_dir, load_splits, modeling_arrays, prepare_fit, requested_design,
-    run_provenance,
+    ALPHAS, RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
+    capped_excess, errors, exposure_array, fill_report, forecast_entry, fraction_out, guard_outside_candidates,
+    guard_output_dir, load_splits, modeling_arrays, prepare_fit, read_table, requested_design, run_provenance,
 )
 
 
@@ -310,16 +311,14 @@ def run(input_path, output_dir, solver="python", julia="julia", design=None, fea
     By default the kNN, CART and random-forest plans use the adopted design's neighbor design and the Ridge point
     forecast its linear design, each filled from its fitting rows, and the summary records the design and its
     provenance; ``design="original"`` uses the 11 base columns. The budget and the size_only, unconditional and
-    oracle policies are the same in either design.
+    oracle policies are the same in either design. An output folder inside results/candidates is refused.
     """
+    guard_outside_candidates(output_dir, "allocation_backtest")
     guard_output_dir(output_dir, design=design)
     forecast = forecast_entry(None, design)
     read_path = candidate_features_path(forecast, features_path)
     eligible, audit, _ = load_splits(input_path, read_path)
-    with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream))
-    if read_path is not None:
-        rows = attach_candidate_features(rows, read_path)
+    rows = read_table(input_path, read_path)
     rosters = {split: group_rosters(rows, SPLIT_YEARS[split]) for split in ("validation", "test")}
     linear, neighbor = ((), ()) if forecast is None else (forecast.linear, forecast.neighbor)
     settings = [(name, parameters) for name, grid in GRIDS.items() for parameters in grid]
@@ -489,6 +488,7 @@ def main():
     parser.add_argument("--julia", default="julia", help="Julia executable with JuMP and Gurobi installed")
     add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
+    guard_outside_candidates(args.output_dir, "allocation_backtest")
     guard_output_dir(args.output_dir, design=requested_design(args))
     run(args.input, args.output_dir, args.solver, args.julia, design=requested_design(args),
         features_path=args.features)

@@ -17,6 +17,11 @@ perfect foresight, so three checks ask how much the conclusions rest on them.
    adopted forecast design, or the original 11-feature design with
    ``--original``, and must match the design the main run records. The runs
    are saved under `results/leave_out/<storm>/` and read back on later runs.
+   The module reports on main and --original rolling runs only: a candidate
+   run's summary is refused, and so is any --results-dir inside
+   results/candidates, the pre-registered evaluation's runs. The refits must
+   also match the main run's STORM_JOIN_EXCLUDE_CENSORED switch, as its
+   summary records it under 'eligibility'.
 3. Storm-normalized P. P pools absolute losses, so a storm counts by its
    size. Two normalizations make every storm count by its relative gap:
    P_w = sum_s w_s (L0_s - L_s) / sum_s w_s (L0_s - L*_s), with w_s the
@@ -43,8 +48,10 @@ from pathlib import Path
 
 import numpy as np
 
+from . import regression
 from .regression import (
-    CANDIDATE_FEATURES, ORIGINAL, RESULTS, candidate_features_path, forecast_entry, resolve_design, sha256,
+    CANDIDATE_FEATURES, ORIGINAL, RESULTS, candidate_features_path, check_candidate_features, forecast_entry,
+    guard_outside_candidates, resolve_design, sha256,
 )
 from .rolling_evaluation import BOOTSTRAP_DRAWS, POLICIES, SEED
 
@@ -245,9 +252,18 @@ def setting_report(entry):
     return report, rows
 
 
-def recorded_design(summary):
+def recorded_design(summary, source="The rolling summary"):
     """The forecast design a saved rolling summary records: its 'design' block's name, or 'original' for a summary
-    without one (the original design keeps the pre-adoption format)."""
+    without one (the original design keeps the pre-adoption format).
+
+    A candidate run's summary, which carries a 'candidate' block instead, is refused: candidate runs belong to the
+    pre-registered evaluation, whose runs are never refit or reported on here.
+    """
+    if "candidate" in summary:
+        candidate = summary["candidate"]
+        name = candidate.get("id") if isinstance(candidate, dict) else candidate
+        raise SystemExit(f"{source} comes from a run of pre-registered candidate {name}; rolling_robustness reports on "
+                         "main runs (the adopted design) and --original runs only, never on candidate runs")
     return (summary.get("design") or {}).get("name", ORIGINAL)
 
 
@@ -270,11 +286,16 @@ def refit_without(input_path, storm_id, output_dir, design=None, features_path=N
 
     ``design`` is the forecast design (the adopted design by default, or 'original'). A design that reads candidate
     features gets ``features_path`` (default results/candidate_features.csv) without the storm too, since the
-    features must match the table one to one. The saved summary notes the storm and the full inputs it left.
+    features must match the table one to one. The saved summary notes the storm and the full inputs it left. An
+    ``output_dir`` inside results/candidates is refused, and the full features file is checked against its sidecar
+    (check_candidate_features) before anything runs, since the filtered copies have none.
     """
     from .rolling_evaluation import run
 
+    guard_outside_candidates(output_dir, "rolling_robustness")
     read_path = candidate_features_path(forecast_entry(None, design), features_path)
+    if read_path is not None:
+        check_candidate_features(input_path, read_path)
     with tempfile.TemporaryDirectory() as scratch:
         table = Path(scratch) / "county_storm.csv"
         write_rows(table, *without_storm(input_path, storm_id))
@@ -294,10 +315,16 @@ def refit_without(input_path, storm_id, output_dir, design=None, features_path=N
         shutil.copy(Path(scratch) / "rolling_storms.csv", output_dir / "rolling_storms.csv")
 
 
-def refit_report(primary, leave_out_dir, design=None):
+def excludes_censored(summary):
+    """Whether a saved rolling run dropped the lower-bound labels from fitting (STORM_JOIN_EXCLUDE_CENSORED=1)."""
+    return bool((summary.get("eligibility") or {}).get("exclude_censored_from_fitting", False))
+
+
+def refit_report(primary, leave_out_dir, design=None, exclude_censored=None):
     """Compare each saved refit without a storm with dropping that storm from scoring alone.
 
-    With ``design``, the main run's forecast design, a saved refit made with another design is refused.
+    With ``design``, the main run's forecast design, a saved refit made with another design is refused, and with
+    ``exclude_censored``, the main run's censored-label switch, so is a refit made with the other setting.
     """
     report = {}
     storms, losses, oracle = primary["storms"], primary["losses"], primary["oracle"]
@@ -306,10 +333,14 @@ def refit_report(primary, leave_out_dir, design=None):
         if refit is None:
             continue
         summary_path = directory / "rolling_summary.json"
-        found = recorded_design(json.loads(summary_path.read_text())) if summary_path.exists() else None
+        saved = json.loads(summary_path.read_text()) if summary_path.exists() else None
+        found = None if saved is None else recorded_design(saved, str(summary_path))
         if design is not None and (found or ORIGINAL) != design:
             raise ValueError(f"The saved refit without {directory.name} used the {found or ORIGINAL} design and the "
                              f"main run the {design} design; rerun with --refit")
+        if exclude_censored is not None and saved is not None and excludes_censored(saved) != exclude_censored:
+            raise ValueError(f"The saved refit without {directory.name} and the main run differ in "
+                             "STORM_JOIN_EXCLUDE_CENSORED; rerun with --refit")
         keep = np.array([storm["storm_id"] != directory.name for storm in storms])
         if sorted(s["storm_id"] for s in refit["storms"]) != sorted(s["storm_id"] for s, k in zip(storms, keep) if k):
             raise ValueError(f"The refit without {directory.name} scored different storms than the main run")
@@ -335,7 +366,9 @@ def finite(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--results-dir", type=Path, default=RESULTS)
+    parser.add_argument("--results-dir", type=Path, default=RESULTS,
+                        help="folder of a main or --original rolling run, read and written here; never a folder "
+                             "inside results/candidates (default: storm_join/results)")
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--refit", action="store_true",
                         help=f"rerun the rolling evaluation without each of the {INFLUENTIAL} storms with the "
@@ -346,14 +379,20 @@ def main():
     parser.add_argument("--features", type=Path, default=CANDIDATE_FEATURES,
                         help="candidate features file the adopted design's refits read")
     args = parser.parse_args()
+    guard_outside_candidates(args.results_dir, "rolling_robustness")
     data = load_storms(args.results_dir / "rolling_storms.csv")
     saved = json.loads((args.results_dir / "rolling_summary.json").read_text())
-    design = recorded_design(saved)
+    design = recorded_design(saved, str(args.results_dir / "rolling_summary.json"))
     requested = resolve_design(ORIGINAL if args.original else None)
     if args.refit and requested != design:
         raise SystemExit(f"{args.results_dir / 'rolling_summary.json'} records the {design} design, so its refits "
                          f"must use it too, not the {requested} design"
                          + (": pass --original" if design == ORIGINAL else ": drop --original"))
+    if args.refit and regression.EXCLUDE_CENSORED != excludes_censored(saved):
+        raise SystemExit(f"{args.results_dir / 'rolling_summary.json'} was fitted with STORM_JOIN_EXCLUDE_CENSORED "
+                         f"{'=1' if excludes_censored(saved) else 'unset'}, so its refits must be too; "
+                         + ("export STORM_JOIN_EXCLUDE_CENSORED=1" if excludes_censored(saved)
+                            else "unset STORM_JOIN_EXCLUDE_CENSORED") + " for this command")
     report, leave_one_out_rows = {"protocol": __doc__.split("\n\n", 1)[1].strip(), "settings": {}}, []
     report["design"] = saved.get("design") or {"name": ORIGINAL}
     for name, entry in data.items():
@@ -370,7 +409,7 @@ def main():
             print(f"Refitting without {storm['storm_name']} ({storm['storm_id']}), {design} design", flush=True)
             refit_without(args.input, storm["storm_id"], leave_out_dir / storm["storm_id"], design=requested,
                           features_path=args.features)
-    report["refit_without"] = refit_report(data["primary"], leave_out_dir, design)
+    report["refit_without"] = refit_report(data["primary"], leave_out_dir, design, excludes_censored(saved))
     report = finite(report)
     (args.results_dir / "rolling_robustness.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     with (args.results_dir / "rolling_leave_one_out.csv").open("w", newline="") as stream:

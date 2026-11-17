@@ -59,7 +59,8 @@ paired across policies.
 # did, while fleets stay on the 11-feature base Ridge with selections[*]['ridge'], checked in every season;
 # selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge plan. Such a run records the
 # design under 'design' and its provenance, and never reads results/candidates. --original runs the pre-adoption
-# 11-feature design (the pre-registered evaluation's no-candidate baseline) and keeps that run's format.
+# 11-feature design (the pre-registered evaluation's no-candidate baseline) and keeps that run's format; it writes
+# outside storm_join/results or into results/candidates/baseline, never into a folder of the adopted outputs.
 
 import argparse
 import csv
@@ -603,10 +604,7 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     regression.guard_output_dir(output_dir, candidate, design)
     forecast = regression.forecast_entry(candidate, design)
     read_path = regression.candidate_features_path(forecast, features_path)
-    with Path(input_path).open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream))
-    if read_path is not None:
-        rows = regression.attach_candidate_features(rows, read_path)
+    rows = regression.read_table(input_path, read_path)
     reasons = [exclusion_reason(row) for row in rows]
     # Lower-bound (censored) labels leave the fitting sets under the sensitivity switch but are still scored.
     eligible = [row for row, reason in zip(rows, reasons) if reason is None]

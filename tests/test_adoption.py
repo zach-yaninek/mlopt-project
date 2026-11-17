@@ -357,6 +357,126 @@ def test_rolling_robustness_main_refits_with_the_main_runs_design(table, runs, t
     assert report["design"].get("candidate") == ("C3" if design == "adopted" else None)
 
 
+def test_rolling_robustness_refuses_candidate_runs(table, runs, tmp_path, monkeypatch):
+    """A candidate run's summary carries a 'candidate' block, not a 'design' block: it is refused whatever the flags,
+    before any refit or report, and so is a saved refit that is a candidate run."""
+    summaries = {name: json.loads((runs[name][1] / "rolling_summary.json").read_text()) for name in runs}
+    assert "candidate" in summaries["C3"] and "design" not in summaries["C3"]
+    with pytest.raises(SystemExit, match="candidate C3"):
+        rr.recorded_design(summaries["C3"])
+    assert rr.recorded_design(summaries["adopted"]) == "adopted"
+    assert rr.recorded_design(summaries["original"]) == "original"
+    calls = []
+    monkeypatch.setattr(rr, "refit_without", lambda *args, **kwargs: calls.append(args))
+    copy = tmp_path / "c3"
+    copy.mkdir()
+    for name in ("rolling_storms.csv", "rolling_summary.json"):
+        shutil.copy(runs["C3"][1] / name, copy / name)
+    base = ["prog", "--results-dir", str(copy), "--input", str(table / "county_storm.csv"), "--features",
+            str(table / "candidate_features.csv")]
+    for flags in ([], ["--refit"], ["--refit", "--original"], ["--original"]):
+        monkeypatch.setattr("sys.argv", base + flags)
+        with pytest.raises(SystemExit, match="candidate C3"):
+            rr.main()
+    assert not calls and sorted(path.name for path in copy.iterdir()) == ["rolling_storms.csv", "rolling_summary.json"]
+    # A saved refit with a candidate block is refused when the main run's report reads it back.
+    storm = read(runs["adopted"][1] / "rolling_storms.csv")[0]["storm_id"]
+    refit = tmp_path / "leave_out" / storm
+    refit.mkdir(parents=True)
+    write(refit / "rolling_storms.csv", [row for row in read(runs["C3"][1] / "rolling_storms.csv")
+                                         if row["storm_id"] != storm])
+    shutil.copy(runs["C3"][1] / "rolling_summary.json", refit / "rolling_summary.json")
+    primary = rr.load_storms(runs["adopted"][1] / "rolling_storms.csv")["primary"]
+    with pytest.raises(SystemExit, match="candidate C3"):
+        rr.refit_report(primary, tmp_path / "leave_out", "adopted")
+
+
+def test_rolling_robustness_never_works_inside_results_candidates(table, runs, tmp_path, monkeypatch):
+    """Any --results-dir inside results/candidates is refused before anything is read or written: an empty folder
+    gives the refusal, not a missing file, and a folder holding a main run's files keeps exactly those files."""
+    real = regression.CANDIDATE_RESULTS
+    for folder in (real, real / "baseline", real / "C3"):
+        with pytest.raises(SystemExit, match="rolling_robustness never writes inside"):
+            regression.guard_outside_candidates(folder, "rolling_robustness")
+    candidates = tmp_path / "results" / "candidates"  # a stand-in, so a refusal that failed would write nothing real
+    monkeypatch.setattr(regression, "CANDIDATE_RESULTS", candidates)
+    calls = []
+    monkeypatch.setattr(rr, "refit_without", lambda *args, **kwargs: calls.append(args))
+    for folder in (candidates / "baseline", candidates / "C3", candidates):
+        folder.mkdir(parents=True, exist_ok=True)
+        argv = ["prog", "--results-dir", str(folder), "--input", str(table / "county_storm.csv"), "--features",
+                str(table / "candidate_features.csv")]
+        for flags in ([], ["--refit"]):
+            monkeypatch.setattr("sys.argv", argv + flags)
+            with pytest.raises(SystemExit, match="rolling_robustness never writes inside"):
+                rr.main()  # no rolling files there yet, so a run past the guard would fail to read them
+            for name in ("rolling_storms.csv", "rolling_summary.json"):
+                shutil.copy(runs["adopted"][1] / name, folder / name)
+            before = sorted(path.name for path in folder.iterdir())
+            with pytest.raises(SystemExit, match="rolling_robustness never writes inside"):
+                rr.main()
+            assert sorted(path.name for path in folder.iterdir()) == before
+            for name in ("rolling_storms.csv", "rolling_summary.json"):
+                (folder / name).unlink()
+    assert not calls
+    # refit_without, called directly, refuses such a folder too, before anything runs.
+    monkeypatch.undo()
+    monkeypatch.setattr(regression, "CANDIDATE_RESULTS", candidates)
+    monkeypatch.setattr(rolling_evaluation, "run", lambda *args, **kwargs: calls.append(args))
+    storm = read(runs["adopted"][1] / "rolling_storms.csv")[0]["storm_id"]
+    for folder in (candidates / "baseline" / "leave_out" / storm, candidates / "leave_out" / storm):
+        with pytest.raises(SystemExit, match="rolling_robustness never writes inside"):
+            rr.refit_without(table / "county_storm.csv", storm, folder, features_path=table / "candidate_features.csv")
+        assert not folder.exists()
+    assert not calls
+
+
+def test_rolling_robustness_refits_follow_the_main_runs_censored_switch(table, runs, tmp_path, monkeypatch):
+    """Refits fitted under another STORM_JOIN_EXCLUDE_CENSORED setting than the main run's would be compared with its
+    losses as if they were the same model: --refit refuses a switch that differs from what the main summary records,
+    and a saved refit made with the other setting is refused when read back. A report without --refit fits nothing."""
+    results = tmp_path / "results"
+    results.mkdir()
+    for name in ("rolling_storms.csv", "rolling_summary.json"):
+        shutil.copy(runs["adopted"][1] / name, results / name)
+    calls = []
+    monkeypatch.setattr(rr, "refit_without", lambda *args, **kwargs: calls.append(args))
+    argv = ["prog", "--results-dir", str(results), "--input", str(table / "county_storm.csv"), "--features",
+            str(table / "candidate_features.csv")]
+    monkeypatch.setattr(regression, "EXCLUDE_CENSORED", True)  # as an exported STORM_JOIN_EXCLUDE_CENSORED=1 sets it
+    monkeypatch.setattr("sys.argv", argv + ["--refit"])
+    with pytest.raises(SystemExit, match="unset STORM_JOIN_EXCLUDE_CENSORED"):
+        rr.main()
+    assert not calls and not (results / "rolling_robustness.json").exists()
+    monkeypatch.setattr("sys.argv", argv)
+    rr.main()  # without --refit nothing is fitted, so the switch does not matter
+    assert (results / "rolling_robustness.json").exists()
+    # A main run fitted under the switch needs it for its refits too.
+    summary = json.loads((results / "rolling_summary.json").read_text())
+    summary["eligibility"]["exclude_censored_from_fitting"] = True
+    (results / "rolling_summary.json").write_text(json.dumps(summary))
+    monkeypatch.setattr(regression, "EXCLUDE_CENSORED", False)
+    monkeypatch.setattr("sys.argv", argv + ["--refit"])
+    with pytest.raises(SystemExit, match="export STORM_JOIN_EXCLUDE_CENSORED=1"):
+        rr.main()
+    assert not calls
+    # A saved refit made with the other setting is refused when the report reads it back.
+    storm = read(runs["adopted"][1] / "rolling_storms.csv")[0]["storm_id"]
+    refit = tmp_path / "leave_out" / storm
+    refit.mkdir(parents=True)
+    write(refit / "rolling_storms.csv", [row for row in read(runs["adopted"][1] / "rolling_storms.csv")
+                                         if row["storm_id"] != storm])
+    saved = json.loads((runs["adopted"][1] / "rolling_summary.json").read_text())
+    (refit / "rolling_summary.json").write_text(json.dumps(saved))
+    primary = rr.load_storms(runs["adopted"][1] / "rolling_storms.csv")["primary"]
+    assert storm in rr.refit_report(primary, tmp_path / "leave_out", "adopted", False)
+    saved["eligibility"]["exclude_censored_from_fitting"] = True
+    (refit / "rolling_summary.json").write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="differ in STORM_JOIN_EXCLUDE_CENSORED"):
+        rr.refit_report(primary, tmp_path / "leave_out", "adopted", False)
+    assert storm in rr.refit_report(primary, tmp_path / "leave_out", "adopted", True)
+
+
 # ------------------------------------------------------------------------------------- SPO+
 
 def spo_calls(name):

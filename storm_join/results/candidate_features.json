@@ -1,0 +1,9 @@
+{
+  "input": "storm_join/results/county_storm.csv",
+  "input_sha256": "43ae4cc8c64287fe4118e435d0efb0a4710068700965ef544fef72517afe0741",
+  "features": "storm_join/results/candidate_features.csv",
+  "features_sha256": "1d7431cbe92af8830d1d76f4d2be921a2b76fba96fafbfd004697c04d7ec4101",
+  "rows": 1663,
+  "written_by": "python -m storm_join.candidate_features",
+  "check": "the model commands refuse the features file when the input table's SHA-256 or the file's own differs from these (regression.check_candidate_features)"
+}

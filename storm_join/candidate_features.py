@@ -9,7 +9,13 @@ county-storm row: storm_id, fips_code, pw_peak_kt (rounded to 0.01 kt),
 ha_q90_frac (to 8 decimals), ha_valid_days and ha_filled. The other inputs
 are the decision advisory in the A-deck, the 2021 county boundaries, the
 EAGLE-I county-day and coverage extracts, and the storm's own HURDAT2 fixes
-before the decision.
+before the decision, so the step follows the build (and the extractor).
+
+Next to the table it writes a sidecar, results/candidate_features.json (same
+stem, .json), with the SHA-256 of the county_storm.csv it read and of the
+table it wrote, and the row count. The model commands refuse a features file
+whose sidecar names another table or another file
+(regression.check_candidate_features), so rerun this step after every build.
 
 pw_peak_kt (C1) is the largest sustained wind, in knots, that a parametric
 profile gives the county over the decision advisory's track. Official
@@ -41,6 +47,7 @@ ha_filled is 1, and the models fill the value when they are fitted.
 
 import argparse
 import csv
+import json
 import math
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
@@ -55,10 +62,12 @@ from shapely import STRtree
 
 from . import build, outages, tracks
 from .forecasts import read_forecasts
+from .regression import features_sidecar, sha256
 
 
 RESULTS = build.OUTPUTS
 OUTPUT = RESULTS / "candidate_features.csv"
+ROOT = Path(__file__).resolve().parent.parent
 COLUMNS = ("storm_id", "fips_code", "pw_peak_kt", "ha_q90_frac", "ha_valid_days", "ha_filled")
 # The only columns of county_storm.csv read here: keys, the decision advisory and the county's customers served.
 ROSTER_COLUMNS = ("storm_id", "fips_code", "decision_cycle_utc", "decision_issued_utc", "decision_technique",
@@ -448,9 +457,39 @@ def own_exposure_audit(rows, history):
     return exposed, early
 
 
-def write_features(path, table):
-    """Write the feature table through a temporary file, so a failed run leaves no partial table."""
+def shown_path(path):
+    """A path relative to the project root when it lies inside it, so a committed sidecar names no machine."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(resolved)
+
+
+def sidecar_record(input_path, input_sha256, path, written, rows):
+    """What the sidecar of a features file records: the table it was built from and the file written, by SHA-256."""
+    return {
+        "input": shown_path(input_path), "input_sha256": input_sha256,
+        "features": shown_path(path), "features_sha256": sha256(written), "rows": rows,
+        "written_by": "python -m storm_join.candidate_features",
+        "check": "the model commands refuse the features file when the input table's SHA-256 or the file's own "
+                 "differs from these (regression.check_candidate_features)",
+    }
+
+
+def write_features(path, table, input_path=None, input_sha256=None):
+    """Write the feature table through a temporary file, so a failed run leaves no partial table.
+
+    With ``input_path``, the county_storm.csv the table was built from, the sidecar (regression.features_sidecar:
+    same stem, .json) is written too, recording ``input_sha256`` (by default that file's SHA-256 now), the written
+    table's SHA-256 and its row count. The table is replaced first, so a failure in between leaves a sidecar that
+    no longer matches it, which the model commands refuse.
+    """
     path = Path(path)
+    sidecar = features_sidecar(path)
+    if input_path is not None and sidecar.resolve() in (path.resolve(), Path(input_path).resolve()):
+        raise ValueError(f"The sidecar {sidecar} would overwrite the features file or the input table; give the "
+                         "features file another suffix, such as .csv")
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as work:
         staged = Path(work) / path.name
@@ -458,7 +497,14 @@ def write_features(path, table):
             writer = csv.DictWriter(stream, fieldnames=COLUMNS)
             writer.writeheader()
             writer.writerows(table)
+        if input_path is None:
+            staged.replace(path)
+            return
+        record = sidecar_record(input_path, input_sha256 or sha256(input_path), path, staged, len(table))
+        staged_sidecar = Path(work) / f"sidecar_{sidecar.name}"
+        staged_sidecar.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         staged.replace(path)
+        staged_sidecar.replace(sidecar)
 
 
 def main():
@@ -468,7 +514,11 @@ def main():
     args = parser.parse_args()
     if args.output.resolve() == args.input.resolve():
         raise SystemExit("The output would overwrite the input table")
+    if features_sidecar(args.output).resolve() in (args.output.resolve(), args.input.resolve()):
+        raise SystemExit(f"The sidecar {features_sidecar(args.output)} would overwrite the output or the input; give "
+                         "--output another suffix, such as .csv")
 
+    input_sha256 = sha256(args.input)  # of the table as read, recorded in the sidecar
     rows = read_roster(args.input)
     storm_ids = {row["storm_id"] for row in rows}
     counties = build.read_counties()
@@ -482,9 +532,9 @@ def main():
     history = daily_outage_q90(rows, build.EAGLEI, best_tracks, counties)
 
     table = feature_rows(rows, peaks, history)
-    write_features(args.output, table)
+    write_features(args.output, table, args.input, input_sha256)
     exposed, early = own_exposure_audit(rows, history)
-    print(f"Wrote {len(table):,} rows to {args.output}", flush=True)
+    print(f"Wrote {len(table):,} rows to {args.output} and its sidecar {features_sidecar(args.output)}", flush=True)
     print(f"Rows needing the fit-time fill (no valid day or no positive customers): "
           f"{sum(row['ha_filled'] for row in table)}", flush=True)
     print(f"Rows with own exposure before issue: {len(exposed)}; starting before D - 3: {len(early)} {early}",

@@ -783,11 +783,21 @@ def test_output_guards_keep_candidate_runs_out_of_the_main_results(tmp_path):
         regression.guard_output_dir(candidates / "baseline")
     with pytest.raises(SystemExit, match="original"):
         regression.guard_output_dir(candidates / "baseline", design="adopted")
-    # storm_join/results holds the adopted design's outputs; the original design needs its own folder.
+    # storm_join/results and every folder in it hold the adopted design's outputs; the original design writes outside
+    # storm_join/results or into results/candidates/baseline, nowhere else.
     regression.guard_output_dir(results)
     regression.guard_output_dir(results, design="adopted")
     with pytest.raises(SystemExit, match="adopted design"):
         regression.guard_output_dir(results, design="original")
+    for folder in ("sensitivity_censored", "leave_out", "leave_out/AL062018", "plots", "a_new_folder/below"):
+        with pytest.raises(SystemExit, match="adopted design"):
+            regression.guard_output_dir(results / folder, design="original")
+        if folder == "sensitivity_censored":
+            continue  # adopted runs write there only with the censored switch (the test below)
+        regression.guard_output_dir(results / folder)
+        regression.guard_output_dir(results / folder, design="adopted")
+    with pytest.raises(SystemExit, match="adopted design"):
+        regression.guard_output_dir(results / "candidates" / ".." / "sensitivity_censored", design="original")
     regression.guard_output_dir(tmp_path / "original", design="original")
     regression.guard_output_dir(candidates / "C2", "C2", design="original")  # a candidate is the original design
     with pytest.raises(ValueError, match="relative to the original design"):
@@ -823,3 +833,91 @@ def test_candidate_runs_refuse_storm_join_results_before_any_work(monkeypatch):
             module.main()
     assert stamps() == before
     assert json.loads(json.dumps(regression.CANDIDATES["C5"].describe()))["point_extras"] == ["ha_q90"]
+
+
+def test_the_original_design_never_writes_into_folders_of_the_adopted_outputs(tmp_path, monkeypatch):
+    """The censored-label sensitivity run, the leave-out refits and any other folder of storm_join/results hold
+    adopted-design outputs: an original-design run is refused there before any work, through run() and the command
+    line, with the censored switch on or off. The input does not exist, so a run the guard let through would stop at
+    once without writing anything."""
+    results, missing = regression.RESULTS, tmp_path / "missing.csv"
+    folders = (results / "sensitivity_censored", results / "leave_out" / "AL062018", results / "new_folder")
+
+    def stamps():
+        return {path: path.stat().st_mtime_ns for folder in folders if folder.exists() for path in folder.iterdir()}
+
+    before = stamps()
+    for exclude in (False, True):
+        monkeypatch.setattr(regression, "EXCLUDE_CENSORED", exclude)
+        for folder in folders:
+            for module in (rolling_evaluation, regression, neighbor_prediction, allocation_backtest):
+                with pytest.raises(SystemExit, match="adopted design"):
+                    module.run(missing, folder, design="original")
+                monkeypatch.setattr("sys.argv", ["prog", "--original", "--input", str(missing), "--output-dir",
+                                                 str(folder)])
+                with pytest.raises(SystemExit, match="adopted design"):
+                    module.main()
+    assert stamps() == before and not (results / "new_folder").exists()
+
+
+def test_only_the_censored_sensitivity_run_writes_into_sensitivity_censored(tmp_path, monkeypatch):
+    """results/sensitivity_censored holds the run fitted without the lower-bound labels, which notebook 04 reads.
+    A run without STORM_JOIN_EXCLUDE_CENSORED=1 (the prefix forgotten) would silently replace it with an ordinary
+    fit, so it is refused there before any work; with the switch the run is allowed, and still never writes into
+    storm_join/results itself. The input does not exist, so a run the guard let through could not write."""
+    folder, missing = regression.SENSITIVITY_RESULTS, tmp_path / "missing.csv"
+
+    def stamps():
+        return {path: path.stat().st_mtime_ns for path in folder.iterdir()} if folder.exists() else {}
+
+    before = stamps()
+    monkeypatch.setattr(regression, "EXCLUDE_CENSORED", False)
+    for path in (folder, folder / "below"):
+        for design in (None, "adopted"):
+            with pytest.raises(SystemExit, match="STORM_JOIN_EXCLUDE_CENSORED=1"):
+                regression.guard_output_dir(path, design=design)
+    for module in (rolling_evaluation, regression, neighbor_prediction, allocation_backtest):
+        with pytest.raises(SystemExit, match="STORM_JOIN_EXCLUDE_CENSORED=1"):
+            module.run(missing, folder)
+        monkeypatch.setattr("sys.argv", ["prog", "--input", str(missing), "--output-dir", str(folder)])
+        with pytest.raises(SystemExit, match="STORM_JOIN_EXCLUDE_CENSORED=1"):
+            module.main()
+    monkeypatch.setattr(regression, "EXCLUDE_CENSORED", True)
+    regression.guard_output_dir(folder)
+    regression.guard_output_dir(folder, design="adopted")
+    with pytest.raises(SystemExit, match="sensitivity check"):
+        regression.guard_output_dir(regression.RESULTS)
+    assert stamps() == before
+
+
+def test_allocation_backtest_never_writes_inside_results_candidates(county_storm_csv, tmp_path, monkeypatch):
+    """The backtest takes no part in the pre-registered evaluation, so every folder inside results/candidates is
+    refused before any work, in either design, through run() and the command line."""
+    real, missing = regression.CANDIDATE_RESULTS, tmp_path / "missing.csv"
+    for folder in (real, real / "baseline", real / "C3", real / "baseline" / "below"):
+        with pytest.raises(SystemExit, match="allocation_backtest never writes inside"):
+            regression.guard_outside_candidates(folder, "allocation_backtest")
+    regression.guard_outside_candidates(regression.RESULTS, "allocation_backtest")
+    regression.guard_outside_candidates(tmp_path, "allocation_backtest")
+    # The reviewers' command on the real folder; the input does not exist, so nothing could be written.
+    before = {path: path.stat().st_mtime_ns for path in real.rglob("*")}
+    monkeypatch.setattr("sys.argv", ["prog", "--original", "--input", str(missing), "--output-dir",
+                                     str(real / "baseline")])
+    with pytest.raises(SystemExit, match="allocation_backtest never writes inside"):
+        allocation_backtest.main()
+    assert {path: path.stat().st_mtime_ns for path in real.rglob("*")} == before
+    # The entry points on a stand-in for results/candidates, with a real input.
+    candidates = tmp_path / "results" / "candidates"
+    monkeypatch.setattr(regression, "CANDIDATE_RESULTS", candidates)
+    monkeypatch.setattr(regression, "BASELINE_RESULTS", candidates / "baseline")
+    for folder in (candidates / "baseline", candidates / "C3", candidates):
+        for design in ("original", None):
+            with pytest.raises(SystemExit, match="allocation_backtest never writes inside"):
+                allocation_backtest.run(county_storm_csv, folder, design=design)
+            monkeypatch.setattr("sys.argv", ["prog", "--input", str(county_storm_csv), "--output-dir", str(folder),
+                                             *(["--original"] if design else [])])
+            with pytest.raises(SystemExit, match="allocation_backtest never writes inside"):
+                allocation_backtest.main()
+    assert not candidates.exists()
+    # The evaluation's own commands still write the baseline there.
+    regression.guard_output_dir(candidates / "baseline", design="original")
