@@ -4,8 +4,10 @@ This project uses hurricane forecasts and reported electricity outages to evalua
 
 - [Data and historical join](notebooks/01_data_and_join.ipynb) documents the county–storm dataset and the Hurricane Ian pilot.
 - [Forecast models](notebooks/02_forecast_models.ipynb) and [model diagnostics](notebooks/03_model_diagnostics.ipynb) cover the regression and neighborhood models.
-- [Crew allocation](notebooks/04_crew_allocation_proposal.ipynb) compares the allocation policies, including the continuous squared-error and SPO+ models.
-- [Pipeline notes](storm_join/README.md) describe the source data, eligibility rules, and model fitting splits.
+- [Crew allocation](notebooks/04_crew_allocation_proposal.ipynb) compares the allocation policies, checks how much the results rest on a few storms, reports the pre-registered forecast candidates, and covers the continuous squared-error and SPO+ models.
+- [Pipeline notes](storm_join/README.md) describe the source data, eligibility rules, model fitting splits, and the pre-registered forecast candidates.
+
+The forecasts behind the allocation policies use candidate C3 of a [pre-registered evaluation of five forecast candidates](storm_join/README.md#pre-registered-forecast-candidates), which adds a parametric peak county wind and the county's routine outage level to the eleven base features. It is labeled "adopted, not confirmed" because its small gain did not survive a correction for testing five candidates; the plan is in [storm_join/forecast_candidates_plan.md](storm_join/forecast_candidates_plan.md), the runs and report are in [storm_join/results/candidates](storm_join/results/candidates), and every fleet is still sized by the 11-feature Ridge.
 
 The notebooks display saved results and figures from [storm_join/results](storm_join/results). Use Python 3.13 with Jupyter, pandas, NumPy, and Matplotlib to rerun the analysis cells. The notebooks identify the additional dependencies for rebuilding models.
 
