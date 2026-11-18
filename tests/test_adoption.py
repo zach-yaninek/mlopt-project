@@ -480,34 +480,32 @@ def test_rolling_robustness_refits_follow_the_main_runs_censored_switch(table, r
 # ------------------------------------------------------------------------------------- SPO+
 
 def spo_calls(name):
-    """Every call in an SPO+ module to a helper whose design could change, with its arguments (parsed, so torch is
+    """Every call in an SPO+ module, by function name, with its positional count and keywords (parsed, so torch is
     not needed)."""
     tree = ast.parse((Path(regression.__file__).parent / name).read_text())
-    helpers = {"forecast_design", "features_for", "modeling_arrays", "ridge_fraction_forecast", "load_splits",
-               "Design"}
     calls = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             function = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None)
-            if function in helpers:
-                calls.append((function, len(node.args), {keyword.arg for keyword in node.keywords}))
+            calls.append((function, len(node.args), {keyword.arg for keyword in node.keywords}))
     return calls
 
 
-def test_spo_designs_stay_on_the_11_base_features(table):
-    """SPO+ compares loss functions on the 11 base features: its helper calls never pass a design or extras, and
-    those helpers' defaults are the base design."""
+def test_spo_experiments_follow_the_adopted_design_with_an_original_option(table):
+    """Both SPO+ experiments resolve their design as the fixed-split backtest does: the adopted design by default,
+    the 11 base features with --original. Every feature matrix comes from a fitted Design, never from bare
+    features_for or the file-reading forecast_rosters, whose rows carry no candidate columns. The smoke tests run
+    both designs end to end; they need torch."""
     for name in SPO_MODULES:
         calls = spo_calls(name)
-        assert {function for function, _, _ in calls} >= {"forecast_design", "features_for", "load_splits"}, name
-        limits = {"forecast_design": 2, "features_for": 1, "modeling_arrays": 1, "ridge_fraction_forecast": 6,
-                  "load_splits": 1}
-        for function, positional, keywords in calls:
-            assert function != "Design" and positional <= limits[function], (name, function)
-            assert not keywords & {"extras", "design", "features_path", "candidate"}, (name, function)
+        functions = {function for function, _, _ in calls}
+        assert {"forecast_entry", "candidate_features_path", "read_table", "group_rosters", "add_design_arguments",
+                "requested_design", "adopted_design_record", "run_provenance"} <= functions, name
+        assert not functions & {"features_for", "forecast_rosters"}, name
+        assert [positional for function, positional, _ in calls if function == "load_splits"] == [2], name
         source = (Path(regression.__file__).parent / name).read_text()
-        assert "list(FEATURE_NAMES)" in source and "11 base features" in source
-    # The helpers' defaults: 11 columns everywhere, on rows without candidate columns.
+        assert "list(FEATURE_NAMES)" not in source and "``--original``" in source, name
+    # The helpers' defaults, which --original relies on: 11 columns everywhere, on rows without candidate columns.
     rows = read(table / "county_storm.csv")
     eligible = [row for row in rows if regression.exclusion_reason(row) is None]
     fit = [row for row in eligible if int(row["season"]) < 2023]

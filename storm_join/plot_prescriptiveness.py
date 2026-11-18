@@ -2,12 +2,12 @@
 
 Run from the project root with `python -m storm_join.plot_prescriptiveness`.
 
-The chart names the forecast design behind its models, because the same model
-names appear on chart 08 (the fixed-split backtest, on the adopted C3 design)
-and chart 09 (the SPO+ grid experiment, on the 11 base features). Its subtitle
-opens with the design and a footnote lists the models' inputs. The adopted
-design's test bars read "Test", not "Held-out test", because those storms also
-entered the rule that adopted it.
+The chart names the forecast design behind its models, read from the summary:
+chart 08 (the fixed-split backtest) and chart 09 (the SPO+ grid experiment)
+show models of the same names. Its subtitle opens with the design and a
+footnote lists the models' inputs. The adopted design's test bars read "Test",
+not "Held-out test", because those storms also entered the rule that adopted
+it. forecast_design serves chart 10 as well.
 """
 
 import argparse
@@ -24,8 +24,9 @@ SUMMARY = RESULTS / "expected_allocation_summary.json"
 OUTPUT = PLOTS / "08_prescriptiveness.png"
 MODEL_LABELS = ({name: label for name, (label, _) in NEIGHBORS.items()} | {"ridge": REGRESSIONS["ridge"][0]}
                 | {"size_only": "County size only"})
-# Model names inside a sentence, where they differ from the axis labels.
-PROSE_NAMES = {"rf": "random forest"}
+# Model names in running text; listed() capitalizes the first one where a sentence starts with it.
+PROSE_NAMES = {"knn": "kNN", "tree": "CART", "rf": "random forest", "ridge": "Ridge", "least_squares": "least squares",
+               "spo_plus": "SPO+"}
 SPLITS = (
     ("validation", "#778da8", -0.16),
     ("test", "#087c73", 0.16),
@@ -42,20 +43,19 @@ def candidate_columns(names, family):
     return tuple(names[len(FEATURE_NAMES):])
 
 
-def listed(models):
-    """Name models for the start of a sentence: 'kNN', 'kNN and CART' or 'kNN, CART and random forest'."""
-    names = [MODEL_LABELS[model] if index == 0 else PROSE_NAMES.get(model, MODEL_LABELS[model])
-             for index, model in enumerate(models)]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+def listed(names):
+    """Join names to open a sentence: 'kNN', 'Ridge and SPO+' or 'kNN, CART and random forest'."""
+    text = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return text if text.startswith("kNN") else text[0].upper() + text[1:]
 
 
-def forecast_design(summary):
+def forecast_design(summary, names=PROSE_NAMES):
     """Name the forecast design behind a summary's models.
 
-    Returns the subtitle's opening tag, footnote lines on the models' inputs, and the label of the test bars. A
-    backtest summary records the adopted design under 'design' (an --original run records none). The SPO+ summary
-    records its linear model's features, the 11 base features, which its comparators share. Any other design is
-    refused rather than mislabeled.
+    Returns the subtitle's opening tag, footnote lines on the models' inputs, and the label of the test bars. A run
+    on the adopted design records it under 'design', with each model's family under 'forecast_policies'; ``names``
+    gives those models' names in the footnote. A run on the original design records no design block, and an SPO+
+    run then records its linear model's 11 base features. Any other design is refused rather than mislabeled.
     """
     start, end = summary["splits"]["test"]["years"]
     design = summary.get("design")
@@ -72,10 +72,12 @@ def forecast_design(summary):
     expected = {"linear": entry.linear, "neighbor": entry.neighbor}
     notes = []
     for family in ("neighbor", "linear"):
+        if family not in design["feature_names"]:
+            continue
         columns = candidate_columns(design["feature_names"][family], family)
         if columns != expected[family]:
             raise ValueError(f"The {family} design records {columns}, not {ADOPTED_CANDIDATE}'s {expected[family]}")
-        models = [model for model, used in design["forecast_policies"].items()
+        models = [names[model] for model, used in design["forecast_policies"].items()
                   if used == family and model in summary["models"]]
         if models:
             notes.append(design_note(columns, listed(models)))

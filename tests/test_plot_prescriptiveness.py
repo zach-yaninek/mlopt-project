@@ -1,4 +1,4 @@
-"""Charts 08 and 09 name the forecast design behind their models."""
+"""Charts 08, 09 and 10 name the forecast design behind their models."""
 
 import pytest
 
@@ -6,6 +6,7 @@ from storm_join import regression
 
 pytest.importorskip("matplotlib")
 from storm_join import plot_prescriptiveness as plot  # noqa: E402
+from storm_join import plot_spo_training_comparison as training  # noqa: E402
 from storm_join.plot_results import plt  # noqa: E402
 
 BASE = list(regression.FEATURE_NAMES)
@@ -80,3 +81,59 @@ def test_a_design_the_chart_cannot_name_is_refused():
         plot.forecast_design(spo_summary(BASE + ["pw_sq"]))
     with pytest.raises(ValueError):
         plot.forecast_design(spo_summary(BASE[1:]))
+
+
+def spo_design_summary():
+    """An SPO+ grid summary on the adopted design, as spo_plus records it."""
+    summary = spo_summary(BASE + list(C3.linear))
+    summary["plot_subtitle"] = "Common quarter-crew grid · settings fixed in advance"
+    summary["design"] = regression.adopted_design_record(
+        feature_names={"linear": BASE + list(C3.linear), "neighbor": BASE + list(C3.neighbor)},
+        forecast_policies={"knn": "neighbor", "tree": "neighbor", "rf": "neighbor", "ridge": "linear",
+                           "least_squares": "linear", "spo_plus": "linear"})
+    return summary
+
+
+def test_the_spo_plus_chart_on_the_adopted_design_names_both_model_families():
+    tag, notes, test_label = plot.forecast_design(spo_design_summary())
+    assert (tag, test_label) == ("Adopted C3 design", "Test")
+    assert notes[1] == ("Ridge, least squares and SPO+ inputs in the adopted C3 design: the 11 base features, "
+                        "parametric wind excess² and log routine outage q90.")
+    texts, legend = chart_text(spo_design_summary())
+    assert "Adopted C3 design · Common quarter-crew grid · settings fixed in advance" in texts
+    assert legend == ["Validation · 2021–2022", "Test · 2023–2025"]
+
+
+def continuous_summary(adopted):
+    """A continuous SPO+ summary whose P values agree with its losses and benchmarks."""
+    models = {name: {"validation_prescriptiveness": 0.2, "test_prescriptiveness": 0.1,
+                     "validation_mean_realized_storm_loss": 80.0, "test_mean_realized_storm_loss": 90.0}
+              for name in ("mse", "spo_plus")}
+    summary = {"splits": SPLITS, "models": models,
+               "benchmarks": {split: {"unconditional_loss": 100.0, "oracle_loss": 0.0} for split in SPLITS},
+               "linear_model": {"feature_names": BASE + (list(C3.linear) if adopted else [])}}
+    if adopted:
+        summary["design"] = regression.adopted_design_record(feature_names={"linear": BASE + list(C3.linear)},
+                                                             forecast_policies={"mse": "linear", "spo_plus": "linear"})
+    return summary
+
+
+@pytest.mark.parametrize("adopted", [True, False])
+def test_the_training_comparison_names_its_design(adopted):
+    figure = training.training_comparison_chart(continuous_summary(adopted))
+    try:
+        texts = [text.get_text() for text in figure.texts]
+        rows = [label.get_text() for label in figure.axes[0].get_yticklabels()]
+    finally:
+        plt.close(figure)
+    tag = "Adopted C3 design" if adopted else "11 base features"
+    assert f"{tag} · Same linear model architecture · Same continuous crew allocation problem" in texts
+    assert rows == ["Validation\n2021–2022", ("Test" if adopted else "Held-out test") + "\n2023–2025"]
+    footnote = texts[-1].splitlines()
+    if adopted:
+        assert footnote[0] == ("Squared error and SPO+ inputs in the adopted C3 design: the 11 base features, "
+                               "parametric wind excess² and log routine outage q90.")
+        assert footnote[1].startswith("The 2023–2025 test storms also entered the rule that adopted this design")
+    else:
+        assert footnote[0] == "Every forecast model here uses the 11 base features, not the adopted C3 design."
+    assert footnote[-1].startswith("Both policies are scored on the same counties.")

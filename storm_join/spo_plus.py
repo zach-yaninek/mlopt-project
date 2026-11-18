@@ -4,11 +4,14 @@ Run `python -m storm_join.spo_plus` from the project root. All policies in
 this comparison allocate on the same quarter-crew grid. Historical reporting
 eligibility masks the scored loss, and is never a model input.
 
-The experiment compares loss functions on the 11 base features
-(regression.FEATURE_NAMES), for SPO+, least squares and the neighbor and Ridge
-comparators alike. Adopting the C3 forecast design does not change it: the
-helpers it imports from allocation_backtest and regression keep their
-11-feature defaults, and its rows carry no candidate columns.
+The experiment compares loss functions on one forecast design. By default
+that is the adopted design (regression.ADOPTED_CANDIDATE, C3), as in the
+fixed-split backtest: the kNN, CART and random-forest comparators use its
+neighbor design, and Ridge, least squares and SPO+ its linear design, each
+filled from its own fitting rows. The summary then records the design and its
+provenance. ``--original`` runs the pre-adoption 11 base features for every
+model and keeps that run's format; it needs an --output-dir outside
+storm_join/results.
 """
 
 import argparse
@@ -27,13 +30,14 @@ from pyepo.func import SPOPlus
 from sklearn.preprocessing import StandardScaler
 
 from .allocation_backtest import (
-    CUSTOMERS_PER_CREW, FLEET_BUDGET, IDLE_COST, SHORTAGE_COST, forecast_design, forecast_rosters,
+    CUSTOMERS_PER_CREW, FLEET_BUDGET, IDLE_COST, SHORTAGE_COST, design_arrays, forecast_design, group_rosters,
     mean_scores, point_forecast_dispatch, prescriptiveness, ridge_fraction_forecast, score_allocations,
 )
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, guard_output_dir, load_splits,
-    modeling_arrays, storm_weights,
+    RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
+    capped_excess, fill_report, forecast_entry, guard_output_dir, load_splits, modeling_arrays, read_table,
+    requested_design, run_provenance, storm_weights,
 )
 from .spo_oracle import CrewGridOracle, marginal_costs
 
@@ -79,15 +83,19 @@ class DecisionBlock:
     labeled: np.ndarray
 
     @classmethod
-    def build(cls, rosters, eligible):
-        """Create fixed-grid cost labels without changing any forecast roster."""
+    def build(cls, rosters, eligible, design=Design()):
+        """Create fixed-grid cost labels without changing any forecast roster.
+
+        ``design`` gives the linear models' features, with any fills fixed on the rows it was fitted on; the
+        default is the 11 base columns.
+        """
         observed = {(row["storm_id"], row["fips_code"]): float(capped_excess(row)) for row in eligible}
         features, costs, solutions, objectives, base_losses, sizes, labeled = [], [], [], [], [], [], []
         oracles = {}
         for storm, counties in rosters.items():
             n = len(counties)
             sizes.append(n)
-            features.extend(features_for(row) for row in counties)
+            features.extend(design.matrix(counties))
             peak = np.array([observed.get((storm, row["fips_code"]), np.nan) for row in counties])
             labeled.extend(np.isfinite(peak))
             demand = peak / CUSTOMERS_PER_CREW
@@ -157,10 +165,11 @@ def unconditional_profile(prior, crews):
     return (prior @ marginal_costs(crews, **COSTS)).astype(np.float32).astype(float)
 
 
-def initialize_linear(eligible):
-    """Start at the unconditional policy: zero weights and its storm-balanced marginal-cost profile."""
+def initialize_linear(eligible, features):
+    """Start at the unconditional policy: zero weights on ``features`` inputs and the storm-balanced
+    marginal-cost profile as intercepts."""
     torch.manual_seed(SEED)
-    model = torch.nn.Linear(len(FEATURE_NAMES), int(FLEET_BUDGET / STEP))
+    model = torch.nn.Linear(features, int(FLEET_BUDGET / STEP))
     _, target, weights = modeling_arrays(eligible)
     with torch.no_grad():
         model.weight.zero_()
@@ -193,7 +202,7 @@ def train_linear(block, eligible, parameters, max_epochs=None, query=None, check
     max_epochs = MAX_EPOCHS if max_epochs is None else max_epochs
     scaler = fit_scaler(block)
     features = torch.as_tensor(scaler.transform(block.features), dtype=torch.float32)
-    model = initialize_linear(eligible)
+    model = initialize_linear(eligible, block.features.shape[1])
     optimizer = torch.optim.Adam(model.parameters(), lr=parameters["learning_rate"])
     groups = loss_groups(block)
 
@@ -316,20 +325,35 @@ def ridge_dispatch(forecast, block):
     return block.allocate(profiles, reference=reference)
 
 
-def run(input_path, output_dir):
-    """Tune all policies on the common grid and refit before testing once."""
+def run(input_path, output_dir, design=None, features_path=None):
+    """Tune all policies on the common grid and refit before testing once.
+
+    By default every forecast uses the adopted design: its neighbor design for kNN, CART and the random forest,
+    its linear design for Ridge, least squares and SPO+, each filled from its own fitting rows.
+    ``design="original"`` uses the 11 base columns throughout. The grid, the budget and the size_only,
+    unconditional and oracle policies are the same in either design.
+    """
+    guard_output_dir(output_dir, design=design)
     torch.set_num_threads(1)
     np.random.seed(SEED)
-    eligible, audit, _ = load_splits(input_path)
-    rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
+    forecast = forecast_entry(None, design)
+    read_path = candidate_features_path(forecast, features_path)
+    linear, neighbor = ((), ()) if forecast is None else (forecast.linear, forecast.neighbor)
+    eligible, audit, _ = load_splits(input_path, read_path)
+    table = read_table(input_path, read_path)
+    rosters = {split: group_rosters(table, years) for split, years in SPLIT_YEARS.items()}
+    # These guards cover all query counties, including those without usable labels.
+    linear_train, linear_fit_x, linear_query_x = design_arrays(eligible["train"], rosters["validation"], linear)
+    neighbor_train, fit_x, query_x = design_arrays(eligible["train"], rosters["validation"], neighbor)
     training_storms = {row["storm_id"] for row in eligible["train"]}
     train = DecisionBlock.build(
         {storm: rows for storm, rows in rosters["train"].items() if storm in training_storms}, eligible["train"],
+        linear_train,
     )
-    validation = DecisionBlock.build(rosters["validation"], eligible["validation"])
+    validation = DecisionBlock.build(rosters["validation"], eligible["validation"], linear_train)
 
-    # These guards cover all query counties, including those without usable labels.
-    (fit_x, fractions, prior, crews), (query_x, customers) = forecast_design(eligible["train"], validation.rosters)
+    # The fractions, storm weights, crews and customers do not depend on the design; the features do.
+    (_, fractions, prior, crews), (_, customers) = forecast_design(eligible["train"], validation.rosters)
     views = feature_views(fit_x, query_x)
     cohort_candidates, selected, validation_plans, support = [], {}, {}, {}
     print("Tuning the cohort on the common quarter-crew grid", flush=True)
@@ -347,7 +371,8 @@ def run(input_path, output_dir):
                 validation_plans[name] = plan
                 count = np.count_nonzero(weights > 0, axis=1)
                 support[name] = {"min": int(count.min()), "median": float(np.median(count)), "max": int(count.max())}
-    ridge_fraction, selected["ridge"] = ridge_fraction_forecast(fit_x, fractions, prior, eligible["validation"], query_x)
+    ridge_fraction, selected["ridge"] = ridge_fraction_forecast(
+        linear_fit_x, fractions, prior, eligible["validation"], linear_query_x, design=linear_train)
     validation_plans["ridge"] = ridge_dispatch(ridge_fraction * customers, validation)
     validation_plans["size_only"] = size_only_grid_dispatch(prior, fractions, customers, validation)
     validation_plans["unconditional"] = unconditional_grid_dispatch(prior, crews, validation)
@@ -364,24 +389,28 @@ def run(input_path, output_dir):
     validation_scores = validation.score(np.array([validation_plans[name] for name in POLICIES]))
     validation_losses, validation_oracle = mean_scores(validation_scores)
     train_validation_rows = eligible["train"] + eligible["validation"]
+    linear_refit = Design.fit(train_validation_rows, linear)
     refit_storms = {row["storm_id"] for row in train_validation_rows}
     refit = DecisionBlock.build(
         {storm: rows for split in ("train", "validation") for storm, rows in rosters[split].items()
-         if storm in refit_storms}, train_validation_rows,
+         if storm in refit_storms}, train_validation_rows, linear_refit,
     )
     print(f"Refitting SPO+ on {len(refit.rosters)} storms until the surrogate stops improving", flush=True)
     model, scaler, final_history, refit_training, _ = train_linear(refit, train_validation_rows, TRAINING)
     scaler_ls, coefficients = least_squares_costs(refit)
 
     # Test outcomes are used only after all settings and refit epochs are fixed.
-    (fit_x, fractions, prior, crews), (query_x, customers) = forecast_design(train_validation_rows, rosters["test"])
-    test = DecisionBlock.build(rosters["test"], eligible["test"])
+    (_, fractions, prior, crews), (_, customers) = forecast_design(train_validation_rows, rosters["test"])
+    neighbor_refit, fit_x, query_x = design_arrays(train_validation_rows, rosters["test"], neighbor)
+    _, linear_fit_x, linear_query_x = design_arrays(train_validation_rows, rosters["test"], linear)
+    test = DecisionBlock.build(rosters["test"], eligible["test"], linear_refit)
     views = feature_views(fit_x, query_x)
     test_plans = {
         name: weight_dispatch(fit_weights(name, selected[name], views, fractions), fractions, customers, test)
         for name in GRIDS
     }
-    ridge_fraction, _ = ridge_fraction_forecast(fit_x, fractions, prior, None, query_x, selected["ridge"])
+    ridge_fraction, _ = ridge_fraction_forecast(linear_fit_x, fractions, prior, None, linear_query_x,
+                                                selected["ridge"])
     test_plans["ridge"] = ridge_dispatch(ridge_fraction * customers, test)
     test_plans["least_squares"] = least_squares_dispatch(scaler_ls, coefficients, test)
     test_plans["spo_plus"] = linear_dispatch(model, scaler, test)
@@ -395,7 +424,9 @@ def run(input_path, output_dir):
         "splits": audit,
         "environment": recorded_environment(("torch", "pyepo", "numpy", "scikit-learn", "scipy")),
         "seed": SEED,
-        "plot_subtitle": "Common quarter-crew grid · settings fixed in advance · held-out test",
+        # The adopted design's test storms entered the rule that adopted it; only the original design's are held out.
+        "plot_subtitle": "Common quarter-crew grid · settings fixed in advance"
+                         + (" · held-out test" if forecast is None else ""),
         "plot_note": "P = 0 matches the covariate-free unconditional policy. "
                      "P = 1 reaches perfect foresight on scored counties.",
         "benchmarks": {
@@ -406,7 +437,7 @@ def run(input_path, output_dir):
                             "test": fleet_regimes(test_scores, POLICIES)},
         "models": {},
         "linear_model": {
-            "feature_names": list(FEATURE_NAMES), "feature_mean": scaler.mean_.tolist(),
+            "feature_names": list(linear_refit.feature_names), "feature_mean": scaler.mean_.tolist(),
             "feature_scale": scaler.scale_.tolist(), "coefficients": model.weight.detach().numpy().tolist(),
             "intercepts": model.bias.detach().numpy().tolist(), "training_storms": len(refit.rosters),
             "training": TRAINING, "selection_training": training, "refit_training": refit_training,
@@ -429,6 +460,26 @@ def run(input_path, output_dir):
             "test_prescriptiveness": prescriptiveness(test_losses[i], test_losses[-1], test_oracle),
             "validation_weight_points": support.get(name),
         }
+    if forecast is not None:
+        validation_rows = [row for counties in rosters["validation"].values() for row in counties]
+        test_rows = [row for counties in rosters["test"].values() for row in counties]
+        report["design"] = adopted_design_record(
+            feature_names={"linear": list(linear_train.feature_names),
+                           "neighbor": list(neighbor_train.feature_names)},
+            forecast_policies={"knn": "neighbor", "tree": "neighbor", "rf": "neighbor", "ridge": "linear",
+                               "least_squares": "linear", "spo_plus": "linear"},
+            unchanged=f"the {FLEET_BUDGET}-crew budget, the {STEP}-crew grid and the size_only, unconditional and "
+                      "oracle policies",
+            fills={"train": {"linear": fill_report(linear_train, eligible["train"],
+                                                   {"validation_roster": validation_rows,
+                                                    "validation_eligible": eligible["validation"]}),
+                             "neighbor": fill_report(neighbor_train, eligible["train"],
+                                                     {"validation_roster": validation_rows})},
+                   "train_and_validation": {"linear": fill_report(linear_refit, train_validation_rows,
+                                                                  {"test_roster": test_rows}),
+                                            "neighbor": fill_report(neighbor_refit, train_validation_rows,
+                                                                    {"test_roster": test_rows})}})
+        report["provenance"] = run_provenance(input_path, forecast, read_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "spo_plus_summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     if checkpoints:
@@ -468,9 +519,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
-    guard_output_dir(args.output_dir)
-    run(args.input, args.output_dir)
+    guard_output_dir(args.output_dir, design=requested_design(args))
+    run(args.input, args.output_dir, design=requested_design(args), features_path=args.features)
 
 
 if __name__ == "__main__":

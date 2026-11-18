@@ -27,10 +27,14 @@ def test_expected_marginal_costs_match_expected_loss_increments():
     np.testing.assert_allclose(costs[1], weights[1] @ marginal_costs(fractions * 150.0))
 
 
-def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
+C3 = regression.CANDIDATES[regression.ADOPTED_CANDIDATE]
+
+
+@pytest.mark.parametrize("design", [None, regression.ORIGINAL])
+def test_spo_plus_grid_experiment_runs(county_storm_csv, candidate_features_csv, tmp_path, monkeypatch, design):
     monkeypatch.setattr(spo_plus, "MAX_EPOCHS", 3)
     monkeypatch.setattr(spo_plus, "REPORTED_CHECKPOINTS", (2,))
-    spo_plus.run(county_storm_csv, tmp_path)
+    spo_plus.run(county_storm_csv, tmp_path, design=design, features_path=candidate_features_csv)
     summary = json.loads((tmp_path / "spo_plus_summary.json").read_text())
     assert set(summary["models"]) == {"knn", "tree", "rf", "ridge", "least_squares", "spo_plus", "size_only"}
     parameters = summary["models"]["spo_plus"]["parameters"]
@@ -38,18 +42,37 @@ def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
     assert set(summary["by_fleet_regime"]["test"]) == {"binding", "slack"}
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"] - 1e-9
-    # SPO+ compares loss functions on the 11 base features; the adopted forecast design does not reach it.
-    assert summary["linear_model"]["feature_names"] == list(regression.FEATURE_NAMES)
-    assert len(summary["linear_model"]["coefficients"][0]) == len(regression.FEATURE_NAMES) == 11
+    if design is None:
+        # The adopted design, as in the fixed-split backtest: Ridge, least squares and SPO+ take its linear extras,
+        # the neighbor comparators its neighbor extras, and the subtitle no longer calls the test held out.
+        linear = [*regression.FEATURE_NAMES, *C3.linear]
+        assert summary["linear_model"]["feature_names"] == linear
+        assert len(summary["linear_model"]["coefficients"][0]) == len(linear) == 13
+        assert summary["design"]["feature_names"] == {"linear": linear,
+                                                      "neighbor": [*regression.FEATURE_NAMES, *C3.neighbor]}
+        assert {summary["design"]["forecast_policies"][name] for name in ("ridge", "least_squares", "spo_plus")} == {
+            "linear"}
+        assert summary["provenance"]["features_read"] and "held-out" not in summary["plot_subtitle"]
+    else:
+        # The pre-adoption run keeps its format: the 11 base features, no design block, a held-out test.
+        assert summary["linear_model"]["feature_names"] == list(regression.FEATURE_NAMES)
+        assert len(summary["linear_model"]["coefficients"][0]) == len(regression.FEATURE_NAMES) == 11
+        assert "design" not in summary and "provenance" not in summary
+        assert summary["plot_subtitle"].endswith("· held-out test")
 
 
-def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
+@pytest.mark.parametrize("design", [None, regression.ORIGINAL])
+def test_spo_continuous_experiment_runs(county_storm_csv, candidate_features_csv, monkeypatch, design):
     pytest.importorskip("numba")
     monkeypatch.setattr(spo_continuous, "CHECKPOINTS", (2, 4))
     monkeypatch.setattr(spo_continuous, "LEARNING_RATES", (0.001,))
-    report, grid, history, storms = spo_continuous.compare(county_storm_csv)
+    report, grid, history, storms = spo_continuous.compare(county_storm_csv, design=design,
+                                                           features_path=candidate_features_csv)
     assert set(report["models"]) == {"mse", "spo_plus"}
-    assert report["linear_model"]["feature_names"] == list(regression.FEATURE_NAMES)
+    features = list(regression.FEATURE_NAMES) + ([] if design else list(C3.linear))
+    assert report["linear_model"]["feature_names"] == features
+    assert len(report["linear_model"]["estimates"]["spo_plus"]["coefficients"][0]) == len(features)
+    assert ("design" in report) == ("provenance" in report) == (design is None)
     assert report["benchmarks"]["test"]["unconditional_loss"] >= report["benchmarks"]["test"]["oracle_loss"] - 1e-9
     for split in ("validation", "test"):
         regimes = report["by_fleet_regime"][split]
@@ -68,10 +91,11 @@ def test_grid_oracle_ties_survive_rounding_noise():
     assert objective == pytest.approx(-3.0)
 
 
-def test_training_history_labels_losses_by_completed_steps(county_storm_csv, tmp_path, monkeypatch):
+def test_training_history_labels_losses_by_completed_steps(county_storm_csv, candidate_features_csv, tmp_path,
+                                                          monkeypatch):
     monkeypatch.setattr(spo_plus, "MAX_EPOCHS", 3)
     monkeypatch.setattr(spo_plus, "REPORTED_CHECKPOINTS", ())
-    spo_plus.run(county_storm_csv, tmp_path)
+    spo_plus.run(county_storm_csv, tmp_path, features_path=candidate_features_csv)
     import csv
     with (tmp_path / "spo_plus_training.csv").open() as stream:
         refit = [row for row in csv.DictReader(stream) if row["phase"] == "refit"]
@@ -95,7 +119,7 @@ def test_untrained_spo_plus_reproduces_the_unconditional_plan(tmp_path):
     rosters = forecast_rosters(path, regression.SPLIT_YEARS["validation"])
     block = spo_plus.DecisionBlock.build(rosters, eligible["validation"])
     (_, _, prior, crews), _ = forecast_design(eligible["train"], rosters)
-    model = spo_plus.initialize_linear(eligible["train"])
+    model = spo_plus.initialize_linear(eligible["train"], block.features.shape[1])
     untrained = spo_plus.linear_dispatch(model, spo_plus.fit_scaler(block), block)
     benchmark = spo_plus.unconditional_grid_dispatch(prior, crews, block)
     np.testing.assert_array_equal(untrained, benchmark)
