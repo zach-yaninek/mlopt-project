@@ -49,6 +49,9 @@ CANDIDATE_RESULTS = RESULTS / "candidates"
 BASELINE_RESULTS = CANDIDATE_RESULTS / "baseline"
 # The saved censored-label sensitivity run (STORM_JOIN_EXCLUDE_CENSORED=1, primary setting), which notebook 04 reads.
 SENSITIVITY_RESULTS = RESULTS / "sensitivity_censored"
+# The fleet-sizing variants of the rolling evaluation and their report (fleet_sizing_plan.md, written by
+# `python -m storm_join.fleet_sizing`). Only variant runs write there, and the main pipeline never reads them.
+FLEET_SIZING_RESULTS = RESULTS / "fleet_sizing"
 CANDIDATE_FEATURES = RESULTS / "candidate_features.csv"
 FEATURE_NAMES = (
     "log_customers_served",
@@ -623,7 +626,7 @@ def _within(path, folder):
     return path == folder or folder in path.parents
 
 
-def guard_output_dir(output_dir, candidate=None, design=None):
+def guard_output_dir(output_dir, candidate=None, design=None, fleet_variant=False):
     """Refuse runs that would overwrite the main results in storm_join/results, or mix runs of another design in.
 
     A censored-label sensitivity run, and any candidate run, needs its own --output-dir. A candidate run that
@@ -633,7 +636,9 @@ def guard_output_dir(output_dir, candidate=None, design=None):
     leave_out and any other) hold the adopted design's outputs, so an original-design run writes outside
     storm_join/results or into results/candidates/baseline, nowhere else. results/sensitivity_censored holds the
     censored-label sensitivity run, so only a run with STORM_JOIN_EXCLUDE_CENSORED=1 writes there: without the switch
-    (the prefix forgotten) a run would silently replace it with an ordinary fit.
+    (the prefix forgotten) a run would silently replace it with an ordinary fit. results/fleet_sizing holds the
+    fleet-sizing variants of the rolling evaluation and their report (fleet_sizing_plan.md): a run that sizes fleets
+    another way (``fleet_variant``) writes there or outside storm_join/results, and no other run writes there.
     """
     output, results = Path(output_dir).resolve(), RESULTS.resolve()
     if EXCLUDE_CENSORED and output == results:
@@ -660,6 +665,15 @@ def guard_output_dir(output_dir, candidate=None, design=None):
         raise SystemExit(f"{SENSITIVITY_RESULTS} holds the censored-label sensitivity run, fitted without the "
                          "lower-bound labels; set STORM_JOIN_EXCLUDE_CENSORED=1 for that command, or pass another "
                          "--output-dir")
+    fleet_sizing = FLEET_SIZING_RESULTS.resolve()
+    if fleet_variant and _within(output, results) and not _within(output, fleet_sizing):
+        raise SystemExit(f"A fleet-sizing variant writes inside {FLEET_SIZING_RESULTS} or outside storm_join/results, "
+                         f"never to {output}; pass such an --output-dir (python -m storm_join.fleet_sizing runs the "
+                         "pre-registered variants)")
+    if not fleet_variant and _within(output, fleet_sizing):
+        raise SystemExit(f"{FLEET_SIZING_RESULTS} holds the fleet-sizing variants of the rolling evaluation "
+                         "(fleet_sizing_plan.md), which only a variant run (--fleet-forecast adopted or --fleet-scale "
+                         f"other than 1) writes; pass another --output-dir, not {output}")
 
 
 def guard_outside_candidates(path, command):
