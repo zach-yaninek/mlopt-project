@@ -4,10 +4,13 @@ Run from the project root with `python -m storm_join.spo_continuous`. Each
 fitting block sets the knots from its own observed demands. Both models share
 features, targets, initialization, optimizer, tuning grid, and exact oracle.
 
-The features are the 11 base features (regression.FEATURE_NAMES): the
-experiment compares loss functions, and adopting the C3 forecast design does
-not change it. The helpers it imports from allocation_backtest and regression
-keep their 11-feature defaults, and its rows carry no candidate columns.
+By default both models use the adopted design's linear features
+(regression.ADOPTED_CANDIDATE, C3), with any fills fixed on each fitting
+block's rows, and the summary records the design and its provenance, taken
+when the run starts. ``--original`` uses the pre-adoption 11 base features and
+keeps that run's format; it needs an --output-dir outside storm_join/results.
+Like the backtest, the experiment refuses any output folder inside
+results/candidates.
 """
 
 import argparse
@@ -21,12 +24,13 @@ import torch
 
 from .allocation_backtest import (
     CUSTOMERS_PER_CREW, FLEET_BUDGET, IDLE_COST, SHORTAGE_COST, forecast_design,
-    forecast_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
+    group_rosters, mean_scores, prescriptiveness, score_allocations, unconditional_dispatch,
 )
 from .neighbor_prediction import write_csv
 from .regression import (
-    FEATURE_NAMES, RESULTS, SPLIT_YEARS, capped_excess, features_for, guard_output_dir, load_splits,
-    storm_weights,
+    RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
+    capped_excess, fill_report, forecast_entry, guard_output_dir, guard_outside_candidates, load_splits, read_table,
+    requested_design, run_provenance, storm_weights,
 )
 from .spo_continuous_oracle import ContinuousCrewOracle
 from .spo_plus import fit_scaler, fleet_regimes, loss_groups, recorded_environment
@@ -72,8 +76,12 @@ class ForecastBlock:
     knots: np.ndarray
 
     @classmethod
-    def build(cls, rosters, knots, oracles, stack):
-        """Share each fixed feasible set between the two models and splits."""
+    def build(cls, rosters, knots, oracles, stack, design=Design()):
+        """Share each fixed feasible set between the two models and splits.
+
+        ``design`` gives the features, with any fills fixed on its fitting rows; the default is the 11 base
+        columns.
+        """
         for rows in rosters.values():
             n = len(rows)
             if n not in oracles:
@@ -82,7 +90,7 @@ class ForecastBlock:
                     stack.callback(oracle.close)
                 oracles[n] = oracle
         return cls(
-            rosters, np.array([features_for(row) for rows in rosters.values() for row in rows]),
+            rosters, np.vstack([design.matrix(rows) for rows in rosters.values()]),
             np.r_[0, np.cumsum([len(rows) for rows in rosters.values()])], oracles, knots,
         )
 
@@ -109,11 +117,11 @@ class FittingBlock(ForecastBlock):
     labeled: np.ndarray
 
     @classmethod
-    def from_rosters(cls, rosters, eligible, knots, oracles, stack):
+    def from_rosters(cls, rosters, eligible, knots, oracles, stack, design=Design()):
         """Label each full fitting roster, keeping unknown outcomes out of scored loss."""
         active_storms = {row["storm_id"] for row in eligible}
         fit_rosters = {storm: rows for storm, rows in rosters.items() if storm in active_storms}
-        block = ForecastBlock.build(fit_rosters, knots, oracles, stack)
+        block = ForecastBlock.build(fit_rosters, knots, oracles, stack, design)
         keys = {(row["storm_id"], row["fips_code"]) for row in eligible}
         labeled = np.array([(storm, row["fips_code"]) in keys for storm, rows in fit_rosters.items() for row in rows])
         costs = target_costs(fit_rosters, eligible, knots)
@@ -232,20 +240,34 @@ def trained_checkpoints(method, runs):
     return [(marked(row, True), plan)]
 
 
-def compare(input_path):
-    """Tune chronologically on validation and evaluate the frozen refits on test."""
+def compare(input_path, design=None, features_path=None):
+    """Tune chronologically on validation and evaluate the frozen refits on test.
+
+    By default both models use the adopted design's linear features, ``design="original"`` the 11 base columns.
+    Returns the summary and the rows of the validation grid, the training history and the storm losses. The
+    provenance of a run on the adopted design is taken before any work, so a commit or an edit during the run is
+    not credited to it.
+    """
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
-    eligible, audit, _ = load_splits(input_path)
-    rosters = {split: forecast_rosters(input_path, years) for split, years in SPLIT_YEARS.items()}
+    forecast = forecast_entry(None, design)
+    read_path = candidate_features_path(forecast, features_path)
+    provenance = None if forecast is None else run_provenance(input_path, forecast, read_path)
+    linear = () if forecast is None else forecast.linear
+    eligible, audit, _ = load_splits(input_path, read_path)
+    table = read_table(input_path, read_path)
+    rosters = {split: group_rosters(table, years) for split, years in SPLIT_YEARS.items()}
+    linear_train = Design.fit(eligible["train"], linear)
     (_, _, train_prior, train_crews), _ = forecast_design(eligible["train"], rosters["validation"])
     train_knots = fitting_knots(eligible["train"])
     grid_rows, history, selected, validation_plans = [], [], {}, {}
     with ExitStack() as stack:
         oracles = {}
-        fitting = FittingBlock.from_rosters(rosters["train"], eligible["train"], train_knots, oracles, stack)
+        fitting = FittingBlock.from_rosters(rosters["train"], eligible["train"], train_knots, oracles, stack,
+                                            linear_train)
+        train_rows = [row for rows in fitting.rosters.values() for row in rows]
         scaler = fit_scaler(fitting)
-        query = ForecastBlock.build(rosters["validation"], train_knots, oracles, stack)
+        query = ForecastBlock.build(rosters["validation"], train_knots, oracles, stack, linear_train)
         for method in METHODS:
             runs = []
             for rate in LEARNING_RATES:
@@ -268,15 +290,17 @@ def compare(input_path):
                               unconditional_dispatch(train_crews, train_prior, query.rosters))
 
     refit_labels = eligible["train"] + eligible["validation"]
+    linear_refit = Design.fit(refit_labels, linear)
     (_, _, refit_prior, refit_crews), _ = forecast_design(refit_labels, rosters["test"])
     refit_knots = fitting_knots(refit_labels)
     refit_rosters = {**rosters["train"], **rosters["validation"]}
     estimates, test_plans = {}, {}
     with ExitStack() as stack:
         oracles = {}
-        fitting = FittingBlock.from_rosters(refit_rosters, refit_labels, refit_knots, oracles, stack)
+        fitting = FittingBlock.from_rosters(refit_rosters, refit_labels, refit_knots, oracles, stack, linear_refit)
+        refit_rows = [row for rows in fitting.rosters.values() for row in rows]
         scaler = fit_scaler(fitting)
-        query = ForecastBlock.build(rosters["test"], refit_knots, oracles, stack)
+        query = ForecastBlock.build(rosters["test"], refit_knots, oracles, stack, linear_refit)
         for method in METHODS:
             parameters = selected[method]
             print(f"Refitting {method} with {parameters}", flush=True)
@@ -300,7 +324,7 @@ def compare(input_path):
         "benchmarks": {split: {"unconditional_loss": float(means[-1]), "oracle_loss": oracle}
                        for split, (_, means, oracle) in evaluations.items()},
         "models": {},
-        "linear_model": {"feature_names": list(FEATURE_NAMES), "feature_mean": scaler.mean_.tolist(),
+        "linear_model": {"feature_names": list(linear_refit.feature_names), "feature_mean": scaler.mean_.tolist(),
                          "feature_scale": scaler.scale_.tolist(), "estimates": estimates},
     }
     for i, method in enumerate(METHODS):
@@ -311,6 +335,20 @@ def compare(input_path):
     # Its perfect-foresight loss is positive exactly when scored demand exceeds the fleet.
     report["by_fleet_regime"] = {split: fleet_regimes(scores, (*METHODS, "unconditional"), oracle_key="oracle_loss")
                                  for split, (scores, _, _) in evaluations.items()}
+    if forecast is not None:
+        validation_rows = [row for rows in rosters["validation"].values() for row in rows]
+        test_rows = [row for rows in rosters["test"].values() for row in rows]
+        report["design"] = adopted_design_record(
+            feature_names={"linear": list(linear_train.feature_names)},
+            forecast_policies={"mse": "linear", "spo_plus": "linear"},
+            unchanged=f"the {FLEET_BUDGET}-crew budget, the continuous crew problem and the unconditional and "
+                      "oracle policies",
+            fills={"train": {"linear": fill_report(linear_train, eligible["train"],
+                                                   {"train_roster": train_rows, "validation_roster": validation_rows})},
+                   "train_and_validation": {"linear": fill_report(linear_refit, refit_labels,
+                                                                  {"refit_roster": refit_rows,
+                                                                   "test_roster": test_rows})}})
+        report["provenance"] = provenance
 
     storm_rows = []
     for split, (scores, _, _) in evaluations.items():
@@ -328,9 +366,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
+    add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
-    guard_output_dir(args.output_dir)
-    report, grid, history, storms = compare(args.input)
+    guard_outside_candidates(args.output_dir, "spo_continuous")
+    guard_output_dir(args.output_dir, design=requested_design(args))
+    report, grid, history, storms = compare(args.input, design=requested_design(args), features_path=args.features)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_csv(args.output_dir / "spo_continuous_validation.csv", grid)
     write_csv(args.output_dir / "spo_continuous_training.csv", history)

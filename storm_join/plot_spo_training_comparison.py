@@ -1,9 +1,16 @@
-"""Compare training objectives for the same continuous crew allocation problem."""
+"""Compare training objectives for the same continuous crew allocation problem.
+
+The subtitle opens with the forecast design behind both models and a footnote
+lists their inputs (plot_prescriptiveness.forecast_design); the adopted
+design's test row reads "Test", because those storms entered the rule that
+adopted it.
+"""
 
 import argparse
 import json
 from pathlib import Path
 
+from .plot_prescriptiveness import NOTE_LINE_INCHES, forecast_design
 from .plot_results import (
     BACKGROUND, CONSTANT, GRID, INK, MUTED, PLOTS, RESULTS,
     MaxNLocator, heading, np, plt, style_axis,
@@ -12,7 +19,11 @@ from .plot_results import (
 
 SUMMARY = RESULTS / "spo_continuous_summary.json"
 OUTPUT = PLOTS / "10_spo_training_comparison.png"
-SPLITS = (("validation", "Validation"), ("test", "Held-out test"))
+SPLITS = ("validation", "test")
+NAMES = {"mse": "squared error", "spo_plus": "SPO+"}
+NOTES = ("P measures the fraction of the loss gap from unconditional allocation to perfect foresight that the policy "
+         "closes.",
+         "Both policies are scored on the same counties. The loss difference is SPO+ minus squared error.")
 MODELS = (
     ("mse", "Squared error", "#7559a8", -0.15),
     ("spo_plus", "SPO+", "#087c73", 0.15),
@@ -23,28 +34,35 @@ def training_comparison_chart(summary):
     """Show the prescriptiveness scores and the realized loss behind them."""
     scores = np.array([
         [summary["models"][model][f"{split}_prescriptiveness"] for model, *_ in MODELS]
-        for split, _ in SPLITS
+        for split in SPLITS
     ], dtype=float)
     losses = np.array([
         [summary["models"][model][f"{split}_mean_realized_storm_loss"] for model, *_ in MODELS]
-        for split, _ in SPLITS
+        for split in SPLITS
     ], dtype=float)
     if not np.all(np.isfinite(scores)) or not np.all(np.isfinite(losses)):
         raise ValueError("The comparison requires finite prescriptiveness and loss values")
 
+    tag, design_notes, test_label = forecast_design(summary, NAMES)
+    titles = {"validation": "Validation", "test": test_label}
     labels = []
-    for index, (split, label) in enumerate(SPLITS):
+    for index, split in enumerate(SPLITS):
         start, end = summary["splits"][split]["years"]
-        labels.append(f"{label}\n{start}–{end}")
+        labels.append(f"{titles[split]}\n{start}–{end}")
         benchmarks = summary["benchmarks"][split]
         baseline, oracle = benchmarks["unconditional_loss"], benchmarks["oracle_loss"]
         if baseline <= oracle or not np.allclose(scores[index], (baseline - losses[index]) / (baseline - oracle)):
             raise ValueError(f"Prescriptiveness disagrees with {split} losses and benchmarks")
 
-    figure, (chart, table) = plt.subplots(1, 2, figsize=(11.6, 5.35), width_ratios=(1.04, 1))
-    figure.subplots_adjust(left=0.153, right=0.95, top=0.695, bottom=0.215, wspace=0.25)
+    # Design footnote lines lengthen the figure below the panels; the panels and the space above them keep their size.
+    base_height = 5.35
+    extra = NOTE_LINE_INCHES * len(design_notes)
+    height = base_height + extra
+    figure, (chart, table) = plt.subplots(1, 2, figsize=(11.6, height), width_ratios=(1.04, 1))
+    figure.subplots_adjust(left=0.153, right=0.95, top=1 - 0.305 * base_height / height,
+                           bottom=(0.215 * base_height + extra) / height, wspace=0.25)
     heading(figure, "Squared error versus SPO+",
-            "Same linear model architecture · Same continuous crew allocation problem")
+            f"{tag} · Same linear model architecture · Same continuous crew allocation problem")
 
     rows = np.arange(len(SPLITS))
     chart.set_facecolor(BACKGROUND)
@@ -70,7 +88,8 @@ def training_comparison_chart(summary):
     chart.spines["left"].set_visible(False)
     chart.axvline(0, color=CONSTANT, linewidth=0.8)
     chart.set_xlabel("Coefficient P", color=MUTED, fontsize=10, labelpad=8)
-    figure.legend(*chart.get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(0.145, 0.834),
+    figure.legend(*chart.get_legend_handles_labels(), loc="upper left",
+                  bbox_to_anchor=(0.145, 1 - 0.166 * base_height / height),
                   ncol=2, frameon=False, fontsize=10, labelcolor=MUTED, handlelength=1.2)
 
     table.set(xlim=(0, 1), ylim=chart.get_ylim())
@@ -84,10 +103,8 @@ def training_comparison_chart(summary):
         for x, value in zip((0.30, 0.59, 0.98), (f"{mse:,.3f}", f"{spo:,.3f}", f"{spo-mse:+,.3f}"), strict=True):
             table.text(x, row, value, ha="right", va="center", fontsize=12, color=INK)
 
-    figure.text(0.055, 0.051,
-                "P measures the fraction of the loss gap from unconditional allocation to perfect foresight that the policy closes.\n"
-                "Both policies are scored on the same counties. The loss difference is SPO+ minus squared error.",
-                color=MUTED, fontsize=9, linespacing=1.5)
+    figure.text(0.055, 0.051 * base_height / height, "\n".join([*design_notes, *NOTES]), color=MUTED, fontsize=9,
+                linespacing=1.5)
     return figure
 
 
