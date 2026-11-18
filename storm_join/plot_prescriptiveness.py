@@ -70,17 +70,24 @@ def forecast_design(summary, names=PROSE_NAMES):
         raise ValueError(f"Unexpected forecast design {design.get('name')!r}, candidate {design.get('candidate')!r}")
     entry = CANDIDATES[ADOPTED_CANDIDATE]
     expected = {"linear": entry.linear, "neighbor": entry.neighbor}
+    recorded = summary.get("linear_model", {}).get("feature_names")
+    if recorded is not None and recorded != design["feature_names"].get("linear"):
+        raise ValueError(f"The linear model records {recorded}, not the design's linear features")
     notes = []
     for family in ("neighbor", "linear"):
-        if family not in design["feature_names"]:
+        models = [model for model, used in design["forecast_policies"].items()
+                  if used == family and model in summary["models"]]
+        if not models:
             continue
+        if family not in design["feature_names"]:
+            raise ValueError(f"The design records no {family} features for {models}")
+        unnamed = [model for model in models if model not in names]
+        if unnamed:
+            raise ValueError(f"No footnote name for {unnamed}")
         columns = candidate_columns(design["feature_names"][family], family)
         if columns != expected[family]:
             raise ValueError(f"The {family} design records {columns}, not {ADOPTED_CANDIDATE}'s {expected[family]}")
-        models = [names[model] for model, used in design["forecast_policies"].items()
-                  if used == family and model in summary["models"]]
-        if models:
-            notes.append(design_note(columns, listed(models)))
+        notes.append(design_note(columns, listed([names[model] for model in models])))
     notes.append(f"The {start}–{end} test storms also entered the rule that adopted this design, so they are not "
                  "an untouched holdout.")
     return f"Adopted {ADOPTED_CANDIDATE} design", notes, "Test"

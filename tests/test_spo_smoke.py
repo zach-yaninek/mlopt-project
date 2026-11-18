@@ -168,3 +168,111 @@ def test_unconverged_spo_plus_checkpoints_are_not_selected():
     assert [plan for _, plan in mse] == ["fast2", "fast4"] and all("surrogate_not_below_start" in row for row, _ in mse)
     fallback = spo_continuous.trained_checkpoints("spo_plus", [transient])
     assert [plan for _, plan in fallback] == ["fast4"] and fallback[0][0]["surrogate_not_below_start"] is True
+
+
+def test_every_spo_feature_matrix_follows_the_design_rule(county_storm_csv, candidate_features_csv, tmp_path,
+                                                          monkeypatch):
+    """Every matrix the two experiments build uses the adopted design's columns for its model family, with fills
+    fixed on the rows the rule names: training rows for the training and validation blocks, training and
+    validation rows for the refit and test blocks. Some routine-outage values are blanked so a wrong fill rule
+    changes the matrices."""
+    import csv
+
+    pytest.importorskip("numba")
+
+    from storm_join.allocation_backtest import group_rosters
+
+    with county_storm_csv.open(newline="") as stream:
+        seasons = {(row["storm_id"], row["fips_code"]): int(row["season"]) for row in csv.DictReader(stream)}
+    with candidate_features_csv.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    for index, row in enumerate(rows):
+        if index % 7 == 3:
+            row["ha_q90_frac"], row["ha_filled"] = "", "1"
+        elif seasons[row["storm_id"], row["fips_code"]] in regression.SPLIT_YEARS["validation"]:
+            row["ha_q90_frac"] = "0.9"  # high validation values move the training-plus-validation median
+    features = tmp_path / "features_with_gaps.csv"
+    with features.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    eligible, _, _ = regression.load_splits(county_storm_csv, features)
+    table = regression.read_table(county_storm_csv, features)
+    roster = {split: [row for counties in group_rosters(table, years).values() for row in counties]
+              for split, years in regression.SPLIT_YEARS.items()}
+    fitting = {"train": eligible["train"], "both": eligible["train"] + eligible["validation"]}
+    design = {(family, key): regression.Design.fit(rows, getattr(C3, family))
+              for family in ("linear", "neighbor") for key, rows in fitting.items()}
+    assert design["linear", "train"].fills != design["linear", "both"].fills  # the blanks make the rule matter
+
+    calls = {"views": [], "ridge": [], "blocks": [], "continuous": []}
+    views, ridge = spo_plus.feature_views, spo_plus.ridge_fraction_forecast
+    build, forecast_build = spo_plus.DecisionBlock.build.__func__, spo_continuous.ForecastBlock.build.__func__
+
+    def record_views(fit_x, query_x):
+        calls["views"].append((fit_x.copy(), query_x.copy()))
+        return views(fit_x, query_x)
+
+    def record_ridge(fit_x, fit_fraction, prior, validation_rows, query_x, parameters=None, design=None):
+        calls["ridge"].append((fit_x.copy(), query_x.copy(), design))
+        return ridge(fit_x, fit_fraction, prior, validation_rows, query_x, parameters, design=design)
+
+    def record_block(cls, rosters, eligible_rows, design=regression.Design()):
+        block = build(cls, rosters, eligible_rows, design)
+        calls["blocks"].append((block.features.copy(), [row for rows in rosters.values() for row in rows], design))
+        return block
+
+    def record_forecast_block(cls, rosters, knots, oracles, stack, design=regression.Design()):
+        block = forecast_build(cls, rosters, knots, oracles, stack, design)
+        calls["continuous"].append((block.features.copy(), [row for rows in rosters.values() for row in rows],
+                                    design))
+        return block
+
+    monkeypatch.setattr(spo_plus, "feature_views", record_views)
+    monkeypatch.setattr(spo_plus, "ridge_fraction_forecast", record_ridge)
+    monkeypatch.setattr(spo_plus.DecisionBlock, "build", classmethod(record_block))
+    monkeypatch.setattr(spo_continuous.ForecastBlock, "build", classmethod(record_forecast_block))
+    monkeypatch.setattr(spo_plus, "MAX_EPOCHS", 3)
+    monkeypatch.setattr(spo_plus, "REPORTED_CHECKPOINTS", (2,))
+    monkeypatch.setattr(spo_continuous, "CHECKPOINTS", (2,))
+    monkeypatch.setattr(spo_continuous, "LEARNING_RATES", (1e-3,))
+    spo_plus.run(county_storm_csv, tmp_path / "grid", features_path=features)
+    spo_continuous.compare(county_storm_csv, features_path=features)
+
+    def same(actual, expected):
+        return actual.shape == expected.shape and np.array_equal(actual, expected)
+
+    # The neighbor comparators: fitted on the fitting rows, queried on the full roster.
+    for (fit_x, query_x), key, query in zip(calls["views"], ("train", "both"), ("validation", "test"), strict=True):
+        fixed = design["neighbor", key]
+        assert same(fit_x, fixed.matrix(fitting[key])) and same(query_x, fixed.matrix(roster[query])), key
+    # Ridge: the linear design, which also fills the validation rows it is tuned on.
+    for (fit_x, query_x, used), key, query in zip(calls["ridge"], ("train", "both"), ("validation", "test"),
+                                                   strict=True):
+        fixed = design["linear", key]
+        assert same(fit_x, fixed.matrix(fitting[key])) and same(query_x, fixed.matrix(roster[query])), key
+        assert used == (fixed if key == "train" else None), key
+    # The linear blocks of SPO+ and least squares, then of the continuous experiment, in the order they are built.
+    for recorded in (calls["blocks"], calls["continuous"]):
+        assert len(recorded) == 4
+        for (matrix, rows, used), key in zip(recorded, ("train", "train", "both", "both"), strict=True):
+            assert used == design["linear", key] and same(matrix, design["linear", key].matrix(rows)), key
+            assert matrix.shape[1] == len(regression.FEATURE_NAMES) + len(C3.linear)
+
+
+def test_spo_commands_refuse_the_frozen_candidate_folder(county_storm_csv, monkeypatch):
+    """Neither experiment takes part in the pre-registered evaluation, so neither writes inside results/candidates,
+    whatever the design."""
+    import sys
+
+    baseline = regression.CANDIDATE_RESULTS / "baseline"
+    for design in (None, regression.ORIGINAL):
+        with pytest.raises(SystemExit, match="never writes inside"):
+            spo_plus.run(county_storm_csv, baseline, design=design)
+    for module, name in ((spo_plus, "spo_plus"), (spo_continuous, "spo_continuous")):
+        for extra in ([], ["--original"]):
+            monkeypatch.setattr(sys, "argv", [name, "--input", str(county_storm_csv), "--output-dir", str(baseline),
+                                              *extra])
+            with pytest.raises(SystemExit, match="never writes inside"):
+                module.main()

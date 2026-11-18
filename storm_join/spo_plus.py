@@ -9,9 +9,11 @@ that is the adopted design (regression.ADOPTED_CANDIDATE, C3), as in the
 fixed-split backtest: the kNN, CART and random-forest comparators use its
 neighbor design, and Ridge, least squares and SPO+ its linear design, each
 filled from its own fitting rows. The summary then records the design and its
-provenance. ``--original`` runs the pre-adoption 11 base features for every
-model and keeps that run's format; it needs an --output-dir outside
-storm_join/results.
+provenance, taken when the run starts. ``--original`` runs the pre-adoption 11
+base features for every model and keeps that run's format; it needs an
+--output-dir outside storm_join/results. Like the backtest, the experiment
+takes no part in the pre-registered evaluation and refuses any output folder
+inside results/candidates.
 """
 
 import argparse
@@ -36,8 +38,8 @@ from .allocation_backtest import (
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
     RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
-    capped_excess, fill_report, forecast_entry, guard_output_dir, load_splits, modeling_arrays, read_table,
-    requested_design, run_provenance, storm_weights,
+    capped_excess, fill_report, forecast_entry, guard_output_dir, guard_outside_candidates, load_splits,
+    modeling_arrays, read_table, requested_design, run_provenance, storm_weights,
 )
 from .spo_oracle import CrewGridOracle, marginal_costs
 
@@ -331,13 +333,17 @@ def run(input_path, output_dir, design=None, features_path=None):
     By default every forecast uses the adopted design: its neighbor design for kNN, CART and the random forest,
     its linear design for Ridge, least squares and SPO+, each filled from its own fitting rows.
     ``design="original"`` uses the 11 base columns throughout. The grid, the budget and the size_only,
-    unconditional and oracle policies are the same in either design.
+    unconditional and oracle policies are the same in either design. The provenance of a run on the adopted design
+    is taken before any work, so a commit or an edit during the run is not credited to it. An output folder inside
+    results/candidates is refused.
     """
+    guard_outside_candidates(output_dir, "spo_plus")
     guard_output_dir(output_dir, design=design)
     torch.set_num_threads(1)
     np.random.seed(SEED)
     forecast = forecast_entry(None, design)
     read_path = candidate_features_path(forecast, features_path)
+    provenance = None if forecast is None else run_provenance(input_path, forecast, read_path)
     linear, neighbor = ((), ()) if forecast is None else (forecast.linear, forecast.neighbor)
     eligible, audit, _ = load_splits(input_path, read_path)
     table = read_table(input_path, read_path)
@@ -461,6 +467,9 @@ def run(input_path, output_dir, design=None, features_path=None):
             "validation_weight_points": support.get(name),
         }
     if forecast is not None:
+        # The linear blocks also hold roster rows without usable labels, which take the fill too.
+        train_rows = [row for counties in train.rosters.values() for row in counties]
+        refit_rows = [row for counties in refit.rosters.values() for row in counties]
         validation_rows = [row for counties in rosters["validation"].values() for row in counties]
         test_rows = [row for counties in rosters["test"].values() for row in counties]
         report["design"] = adopted_design_record(
@@ -471,15 +480,15 @@ def run(input_path, output_dir, design=None, features_path=None):
             unchanged=f"the {FLEET_BUDGET}-crew budget, the {STEP}-crew grid and the size_only, unconditional and "
                       "oracle policies",
             fills={"train": {"linear": fill_report(linear_train, eligible["train"],
-                                                   {"validation_roster": validation_rows,
+                                                   {"train_roster": train_rows, "validation_roster": validation_rows,
                                                     "validation_eligible": eligible["validation"]}),
                              "neighbor": fill_report(neighbor_train, eligible["train"],
                                                      {"validation_roster": validation_rows})},
                    "train_and_validation": {"linear": fill_report(linear_refit, train_validation_rows,
-                                                                  {"test_roster": test_rows}),
+                                                                  {"refit_roster": refit_rows, "test_roster": test_rows}),
                                             "neighbor": fill_report(neighbor_refit, train_validation_rows,
                                                                     {"test_roster": test_rows})}})
-        report["provenance"] = run_provenance(input_path, forecast, read_path)
+        report["provenance"] = provenance
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "spo_plus_summary.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     if checkpoints:
@@ -521,6 +530,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
+    guard_outside_candidates(args.output_dir, "spo_plus")
     guard_output_dir(args.output_dir, design=requested_design(args))
     run(args.input, args.output_dir, design=requested_design(args), features_path=args.features)
 

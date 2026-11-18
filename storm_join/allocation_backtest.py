@@ -20,8 +20,9 @@ budget and the size-only, unconditional and perfect-foresight policies do not
 depend on the design. ``--original`` runs the pre-adoption 11-feature design
 and needs an --output-dir outside storm_join/results. The backtest takes no
 part in the pre-registered evaluation, so it refuses any output folder inside
-results/candidates. The SPO+ experiments import this module's helpers with
-their 11-feature defaults, which adoption does not change.
+results/candidates. The SPO+ experiments build their features from the same
+designs through design_arrays and group_rosters; the helpers' defaults stay the
+11 base features, which ``--original`` uses.
 """
 
 import argparse

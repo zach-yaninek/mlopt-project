@@ -500,7 +500,7 @@ def test_spo_experiments_follow_the_adopted_design_with_an_original_option(table
         calls = spo_calls(name)
         functions = {function for function, _, _ in calls}
         assert {"forecast_entry", "candidate_features_path", "read_table", "group_rosters", "add_design_arguments",
-                "requested_design", "adopted_design_record", "run_provenance"} <= functions, name
+                "requested_design", "adopted_design_record", "run_provenance", "guard_outside_candidates"} <= functions, name
         assert not functions & {"features_for", "forecast_rosters"}, name
         assert [positional for function, positional, _ in calls if function == "load_splits"] == [2], name
         source = (Path(regression.__file__).parent / name).read_text()

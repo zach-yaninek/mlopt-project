@@ -6,9 +6,11 @@ features, targets, initialization, optimizer, tuning grid, and exact oracle.
 
 By default both models use the adopted design's linear features
 (regression.ADOPTED_CANDIDATE, C3), with any fills fixed on each fitting
-block's rows, and the summary records the design and its provenance.
-``--original`` uses the pre-adoption 11 base features and keeps that run's
-format; it needs an --output-dir outside storm_join/results.
+block's rows, and the summary records the design and its provenance, taken
+when the run starts. ``--original`` uses the pre-adoption 11 base features and
+keeps that run's format; it needs an --output-dir outside storm_join/results.
+Like the backtest, the experiment refuses any output folder inside
+results/candidates.
 """
 
 import argparse
@@ -27,8 +29,8 @@ from .allocation_backtest import (
 from .neighbor_prediction import write_csv
 from .regression import (
     RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
-    capped_excess, fill_report, forecast_entry, guard_output_dir, load_splits, read_table, requested_design,
-    run_provenance, storm_weights,
+    capped_excess, fill_report, forecast_entry, guard_output_dir, guard_outside_candidates, load_splits, read_table,
+    requested_design, run_provenance, storm_weights,
 )
 from .spo_continuous_oracle import ContinuousCrewOracle
 from .spo_plus import fit_scaler, fleet_regimes, loss_groups, recorded_environment
@@ -242,12 +244,15 @@ def compare(input_path, design=None, features_path=None):
     """Tune chronologically on validation and evaluate the frozen refits on test.
 
     By default both models use the adopted design's linear features, ``design="original"`` the 11 base columns.
-    Returns the summary and the rows of the validation grid, the training history and the storm losses.
+    Returns the summary and the rows of the validation grid, the training history and the storm losses. The
+    provenance of a run on the adopted design is taken before any work, so a commit or an edit during the run is
+    not credited to it.
     """
     torch.manual_seed(SEED)
     torch.set_num_threads(1)
     forecast = forecast_entry(None, design)
     read_path = candidate_features_path(forecast, features_path)
+    provenance = None if forecast is None else run_provenance(input_path, forecast, read_path)
     linear = () if forecast is None else forecast.linear
     eligible, audit, _ = load_splits(input_path, read_path)
     table = read_table(input_path, read_path)
@@ -260,6 +265,7 @@ def compare(input_path, design=None, features_path=None):
         oracles = {}
         fitting = FittingBlock.from_rosters(rosters["train"], eligible["train"], train_knots, oracles, stack,
                                             linear_train)
+        train_rows = [row for rows in fitting.rosters.values() for row in rows]
         scaler = fit_scaler(fitting)
         query = ForecastBlock.build(rosters["validation"], train_knots, oracles, stack, linear_train)
         for method in METHODS:
@@ -292,6 +298,7 @@ def compare(input_path, design=None, features_path=None):
     with ExitStack() as stack:
         oracles = {}
         fitting = FittingBlock.from_rosters(refit_rosters, refit_labels, refit_knots, oracles, stack, linear_refit)
+        refit_rows = [row for rows in fitting.rosters.values() for row in rows]
         scaler = fit_scaler(fitting)
         query = ForecastBlock.build(rosters["test"], refit_knots, oracles, stack, linear_refit)
         for method in METHODS:
@@ -337,10 +344,11 @@ def compare(input_path, design=None, features_path=None):
             unchanged=f"the {FLEET_BUDGET}-crew budget, the continuous crew problem and the unconditional and "
                       "oracle policies",
             fills={"train": {"linear": fill_report(linear_train, eligible["train"],
-                                                   {"validation_roster": validation_rows})},
+                                                   {"train_roster": train_rows, "validation_roster": validation_rows})},
                    "train_and_validation": {"linear": fill_report(linear_refit, refit_labels,
-                                                                  {"test_roster": test_rows})}})
-        report["provenance"] = run_provenance(input_path, forecast, read_path)
+                                                                  {"refit_roster": refit_rows,
+                                                                   "test_roster": test_rows})}})
+        report["provenance"] = provenance
 
     storm_rows = []
     for split, (scores, _, _) in evaluations.items():
@@ -360,6 +368,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
+    guard_outside_candidates(args.output_dir, "spo_continuous")
     guard_output_dir(args.output_dir, design=requested_design(args))
     report, grid, history, storms = compare(args.input, design=requested_design(args), features_path=args.features)
     args.output_dir.mkdir(parents=True, exist_ok=True)

@@ -81,6 +81,18 @@ def test_a_design_the_chart_cannot_name_is_refused():
         plot.forecast_design(spo_summary(BASE + ["pw_sq"]))
     with pytest.raises(ValueError):
         plot.forecast_design(spo_summary(BASE[1:]))
+    # A charted model whose family's features are missing, a model with no footnote name (the continuous
+    # experiment's 'mse' on chart 08 or 09), and a linear model whose features disagree with the design.
+    no_linear = backtest_summary()
+    del no_linear["design"]["feature_names"]["linear"]
+    with pytest.raises(ValueError, match="no linear features"):
+        plot.forecast_design(no_linear)
+    with pytest.raises(ValueError, match="No footnote name"):
+        plot.forecast_design(continuous_summary(adopted=True))
+    disagreeing = spo_design_summary()
+    disagreeing["linear_model"]["feature_names"] = BASE
+    with pytest.raises(ValueError, match="not the design's linear features"):
+        plot.forecast_design(disagreeing)
 
 
 def spo_design_summary():
