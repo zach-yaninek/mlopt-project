@@ -1,0 +1,156 @@
+{
+  "protocol": "Run from the project root with `python -m storm_join.rolling_paired`. It reads\n`rolling_summary.json` and `rolling_storms.csv` from a rolling run's folder\n(--results-dir, default storm_join/results) and writes\n`rolling_paired_differences.csv` and its sidecar `rolling_paired_differences.json`\nto --output-dir (default storm_join/results).\n\nThe summary saves each policy's own intervals and its differences from the\ncovariate-free policy only. Two policies are scored on the same storms, so the\ndifference between them is resampled on the same storms too. This module\nregenerates the storm resamples of `rolling_evaluation.bootstrap_summary`: one\nnumpy.random.default_rng(SEED) stream draws integers(0, n, size=(BOOTSTRAP_DRAWS,\nn)) for the n scored storms of each setting, one setting after another in the\nsummary's order, with the storms in rolling_storms.csv's order; a setting\nwithout a scored storm draws nothing. Before writing anything it checks, in\nevery setting, that the scored storms match the summary's count and reproduce\nevery policy's saved mean storm loss, P, tail loss and tail regret, and that\nthe resamples reproduce its saved P and tail-loss intervals and its saved\npaired intervals against the covariate-free policy. Each regenerated number\nmust be within TOLERANCE times the larger of 1 and the saved number's\nmagnitude, and a number must be undefined here exactly where the summary leaves\nit undefined. If any check fails, nothing is written.\n\nFor every setting with a scored storm and every ordered pair of distinct\npolicies, in the summary's order, it then reports first minus second for four\nstatistics: P, mean storm loss, tail loss (the mean loss of the costliest 20%\nof scored storms, TAIL_LEVEL) and tail regret (the same tail of each storm's\nloss minus perfect foresight's). Each row holds the full-sample difference, the\n2.5 and 97.5 percentiles of the difference over the resamples, and the number\nof scored storms. P is undefined unless the covariate-free mean loss exceeds\nperfect foresight's by more than GAP_TOLERANCE, as in the summary: its interval\nleaves out the resamples where it is undefined, and a P cell is empty where\nthere is no value. A positive P difference, or a negative loss difference,\nfavors the first policy. Perfect foresight is the P = 1 anchor, not a policy,\nso it has no rows. The sidecar records, besides the design, what sets the\nrolling run apart from the main run of that design (recorded_run).",
+  "draws": 2000,
+  "seed": 0,
+  "tail_level": 0.8,
+  "percentiles": [
+    2.5,
+    97.5
+  ],
+  "settings": [
+    {
+      "name": "primary",
+      "fleet_fraction": 0.25,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "fleet_10pct",
+      "fleet_fraction": 0.1,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "fleet_50pct",
+      "fleet_fraction": 0.5,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "fleet_100pct",
+      "fleet_fraction": 1.0,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "ratio_2",
+      "fleet_fraction": 0.25,
+      "fixed_fleet": null,
+      "shortage": 2.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "ratio_9",
+      "fleet_fraction": 0.25,
+      "fixed_fleet": null,
+      "shortage": 9.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "fixed_25_cpc_500",
+      "fleet_fraction": null,
+      "fixed_fleet": 25.0,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 500.0,
+      "storms": 51
+    },
+    {
+      "name": "fixed_25_cpc_1000",
+      "fleet_fraction": null,
+      "fixed_fleet": 25.0,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0,
+      "storms": 51
+    },
+    {
+      "name": "fixed_25_cpc_2000",
+      "fleet_fraction": null,
+      "fixed_fleet": 25.0,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 2000.0,
+      "storms": 51
+    }
+  ],
+  "policies": [
+    "unconditional",
+    "size_only",
+    "practitioner",
+    "ridge",
+    "quantile",
+    "knn",
+    "tree",
+    "rf",
+    "storm_scenarios",
+    "cvar_80",
+    "cvar_90",
+    "cvar_95",
+    "robust"
+  ],
+  "metrics": [
+    "prescriptiveness",
+    "mean_storm_loss",
+    "tail_loss_cvar80",
+    "tail_regret_cvar80"
+  ],
+  "reproduction": {
+    "checks": 1053,
+    "tolerance": 1e-09,
+    "largest_scaled_difference": 0.0
+  },
+  "design": {
+    "name": "adopted",
+    "candidate": "C3",
+    "label": "adopted, not confirmed"
+  },
+  "run": {
+    "exclude_censored_from_fitting": false
+  },
+  "provenance": {
+    "commit": "73cc598d09e96d31aaa4b895641282a76c8c0dee",
+    "storm_join_files_changed_since_commit": [],
+    "inputs": {
+      "rolling_summary.json": {
+        "path": "/home/user/mlopt-project/storm_join/results/rolling_summary.json",
+        "sha256": "fb71efd42f7e9d013c3787a7d533cf1ff09cbf350b89dd06e5d76cd447c2e8c6"
+      },
+      "rolling_storms.csv": {
+        "path": "/home/user/mlopt-project/storm_join/results/rolling_storms.csv",
+        "sha256": "ee6e5d87a54667b04506c72941d20012c46d7d9a98fe7b6d4250e0ac2c2e6616"
+      }
+    }
+  },
+  "table": {
+    "file": "rolling_paired_differences.csv",
+    "columns": [
+      "setting",
+      "first",
+      "second",
+      "metric",
+      "value",
+      "ci_low",
+      "ci_high",
+      "storms"
+    ],
+    "rows": 5616,
+    "sha256": "141523a0350a50ee4892567817cdb4979502656ae8d87cf1bcb104e42e971ad6"
+  }
+}
