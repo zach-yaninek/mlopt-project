@@ -85,64 +85,64 @@
   "models": {
     "knn": {
       "parameters": {
-        "k": 5
+        "k": 60
       },
       "validation_candidates": 6,
-      "validation_mean_realized_storm_loss": 1440.110781840488,
-      "validation_prescriptiveness": -0.07454331843716717,
+      "validation_mean_realized_storm_loss": 1438.9893993089745,
+      "validation_prescriptiveness": -0.03629803269104406,
       "validation_weight_points": {
-        "min": 5,
-        "median": 5.0,
-        "max": 5
+        "min": 60,
+        "median": 60.0,
+        "max": 60
       },
-      "test_mean_realized_storm_loss": 2298.769359310072,
-      "test_prescriptiveness": -0.14742364681187836
+      "test_mean_realized_storm_loss": 2293.1090854431286,
+      "test_prescriptiveness": 0.055144933733167735
     },
     "tree": {
       "parameters": {
-        "max_depth": 1,
+        "max_depth": 2,
         "min_samples_leaf": 3
       },
       "validation_candidates": 20,
-      "validation_mean_realized_storm_loss": 1433.109736559249,
-      "validation_prescriptiveness": 0.16423066793940042,
+      "validation_mean_realized_storm_loss": 1434.057068691582,
+      "validation_prescriptiveness": 0.13192145401874875,
       "validation_weight_points": {
-        "min": 82,
-        "median": 827.0,
-        "max": 827
+        "min": 58,
+        "median": 136.0,
+        "max": 654
       },
-      "test_mean_realized_storm_loss": 2301.3337832416432,
-      "test_prescriptiveness": -0.23919866122732397
+      "test_mean_realized_storm_loss": 2294.9459491198018,
+      "test_prescriptiveness": -0.010592321457164579
     },
     "rf": {
       "parameters": {
-        "max_depth": null,
-        "min_samples_leaf": 16,
-        "max_features": 0.8,
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
         "n_estimators": 300
       },
       "validation_candidates": 18,
-      "validation_mean_realized_storm_loss": 1435.5759797534397,
-      "validation_prescriptiveness": 0.08011826826259645,
+      "validation_mean_realized_storm_loss": 1434.362949165512,
+      "validation_prescriptiveness": 0.12148925465692534,
       "validation_weight_points": {
-        "min": 172,
-        "median": 459.0,
-        "max": 723
+        "min": 518,
+        "median": 888.0,
+        "max": 909
       },
-      "test_mean_realized_storm_loss": 2295.9127583083487,
-      "test_prescriptiveness": -0.04519226654561821
+      "test_mean_realized_storm_loss": 2295.9191732792096,
+      "test_prescriptiveness": -0.04542184404877351
     },
     "ridge": {
       "parameters": {
-        "alpha": 1.0
+        "alpha": 0.1
       },
       "selection_criterion": "storm-balanced validation RMSE in customers out",
       "validation_candidates": 10,
       "validation_weight_points": null,
-      "validation_mean_realized_storm_loss": 1433.1146394311234,
-      "validation_prescriptiveness": 0.16406345315716656,
-      "test_mean_realized_storm_loss": 2296.9887669938007,
-      "test_prescriptiveness": -0.083700218137696
+      "validation_mean_realized_storm_loss": 1433.6535408718942,
+      "validation_prescriptiveness": 0.1456839626514071,
+      "test_mean_realized_storm_loss": 2295.095303382723,
+      "test_prescriptiveness": -0.015937377500305834
     },
     "size_only": {
       "parameters": null,
@@ -153,5 +153,133 @@
       "test_mean_realized_storm_loss": 2297.6335602187087,
       "test_prescriptiveness": -0.10677592991155074
     }
+  },
+  "design": {
+    "name": "adopted",
+    "candidate": "C3",
+    "label": "adopted, not confirmed",
+    "source": "storm_join/results/candidates/report.json: the pre-registered evaluation of storm_join/forecast_candidates_plan.json adopted C3 by Path A, not confirmed by Holm at 0.05, and its combination chose C3 for the feature policies and the point forecast",
+    "linear_extras": [
+      "pw_sq",
+      "ha_q90"
+    ],
+    "neighbor_extras": [
+      "pw",
+      "ha_q90"
+    ],
+    "point_model": "ridge",
+    "point_extras": [
+      "pw_sq",
+      "ha_q90"
+    ],
+    "linear_models": "Ridge, Lasso and Elastic Net in regression.py, the Ridge behind the rolling 'ridge' plan, the linear quantile regression behind 'quantile', and the backtest's Ridge point forecast",
+    "neighbor_models": "kNN, CART and the random forest (neighbor_prediction.py, the rolling knn, tree and rf plans, the backtest's neighbor plans) and the joint storm scenarios behind storm_scenarios, cvar_80, cvar_90, cvar_95 and robust",
+    "fill_rule": "pw_peak_kt is never filled; a missing ha_q90_frac takes the storm-weighted median of x_ha_q90 over the fitting rows of the model being fitted (values and counts under 'fills')",
+    "fleets": "every fleet is sized by the 11-feature base Ridge, the problem definition; adoption never changes fleet sizing, the fixed-split backtest's 25-crew budget, or the unconditional, size_only, practitioner and oracle policies",
+    "original_design": "pass --original (design='original') for the pre-adoption 11-feature design",
+    "feature_names": {
+      "linear": [
+        "log_customers_served",
+        "log_land_area_km2",
+        "max_34kt_overlap_share",
+        "max_50kt_overlap_share",
+        "first_34kt_overlap_hours",
+        "max_overlapping_forecast_wind_kt",
+        "available_34kt_forecast_steps",
+        "log_fcst_closest_approach_km",
+        "fcst_closest_approach_hours",
+        "fcst_vmax_at_closest_approach_kt",
+        "fcst_forward_speed_kmh",
+        "pw_sq",
+        "ha_q90"
+      ],
+      "neighbor": [
+        "log_customers_served",
+        "log_land_area_km2",
+        "max_34kt_overlap_share",
+        "max_50kt_overlap_share",
+        "first_34kt_overlap_hours",
+        "max_overlapping_forecast_wind_kt",
+        "available_34kt_forecast_steps",
+        "log_fcst_closest_approach_km",
+        "fcst_closest_approach_hours",
+        "fcst_vmax_at_closest_approach_kt",
+        "fcst_forward_speed_kmh",
+        "pw",
+        "ha_q90"
+      ]
+    },
+    "forecast_policies": {
+      "knn": "neighbor",
+      "tree": "neighbor",
+      "rf": "neighbor",
+      "ridge": "linear"
+    },
+    "unchanged": "the 25-crew budget and the size_only, unconditional and oracle policies",
+    "fills": {
+      "train": {
+        "linear": {
+          "fill_values": {
+            "ha_q90": -2.0968503016218585
+          },
+          "fit_rows_filled": {
+            "ha_q90": 0
+          },
+          "validation_roster_rows_filled": {
+            "ha_q90": 0
+          },
+          "validation_eligible_rows_filled": {
+            "ha_q90": 0
+          }
+        },
+        "neighbor": {
+          "fill_values": {
+            "ha_q90": -2.0968503016218585
+          },
+          "fit_rows_filled": {
+            "ha_q90": 0
+          },
+          "validation_roster_rows_filled": {
+            "ha_q90": 0
+          }
+        }
+      },
+      "train_and_validation": {
+        "linear": {
+          "fill_values": {
+            "ha_q90": -2.0725618799872563
+          },
+          "fit_rows_filled": {
+            "ha_q90": 0
+          },
+          "test_roster_rows_filled": {
+            "ha_q90": 0
+          }
+        },
+        "neighbor": {
+          "fill_values": {
+            "ha_q90": -2.0725618799872563
+          },
+          "fit_rows_filled": {
+            "ha_q90": 0
+          },
+          "test_roster_rows_filled": {
+            "ha_q90": 0
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "commit": "2b11fa21031da4e9fb51dc3c30516dcad88f7298",
+    "storm_join_files_changed_since_commit": [
+      "storm_join/results/neighbor_metrics.json",
+      "storm_join/results/regression_metrics.json"
+    ],
+    "input": "/home/user/mlopt-project/storm_join/results/county_storm.csv",
+    "input_sha256": "43ae4cc8c64287fe4118e435d0efb0a4710068700965ef544fef72517afe0741",
+    "features": "/home/user/mlopt-project/storm_join/results/candidate_features.csv",
+    "features_sha256": "1d7431cbe92af8830d1d76f4d2be921a2b76fba96fafbfd004697c04d7ec4101",
+    "features_read": true
   }
 }

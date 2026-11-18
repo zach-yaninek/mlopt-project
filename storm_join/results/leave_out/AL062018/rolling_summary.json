@@ -1,0 +1,1399 @@
+{
+  "protocol": "Run from the project root with `python -m storm_join.rolling_evaluation`.\nEach test season from 2018 through 2025 is scored once, with every model\nfitted on all earlier seasons. Hyperparameters are chosen under the primary\nsetting on the season just before it, using models fitted on the seasons\nbefore that. The protocol, settings, policies, and grids were fixed before any\nresults were seen.\n\nSettings define the decision problem:\n- primary: each storm's fleet is 25% of its decision-time demand forecast\n  (Ridge on fractions out), with shortage cost 4, idle cost 1, and 1,000\n  customers per crew;\n- fleets of 10%, 50%, and 100% of the forecast;\n- shortage-to-idle ratios of 2 and 9;\n- the fixed 25-crew fleet at 500, 1,000, and 2,000 customers per crew. With a\n  fleet scaled to the forecast, customers per crew only rescales every loss,\n  so it is varied with the fixed fleet alone.\n\nPolicies:\n- unconditional: every county gets the pooled storm-balanced distribution of\n  excess demand, the P = 0 anchor;\n- size_only: the pooled distribution of fractions out times customers served;\n- practitioner: the fleet split by customers served times 34-knot overlap;\n- ridge and quantile: the Ridge point forecast, or the linear quantile\n  regression forecast at the critical fractile, scaled down in proportion\n  when it exceeds the fleet;\n- knn, tree, rf: expected-loss allocation over Lecture 10 neighbor weights;\n- storm_scenarios: expected-loss allocation over joint scenarios built from\n  every earlier storm, weighted by how closely its counties match;\n- cvar_80, cvar_90, cvar_95: the minimum-CVaR allocation of the storm's total\n  loss over the same joint scenarios;\n- robust: the Bertsimas-Sim budgeted robust allocation around each county's\n  scenario mean and 90th percentile;\n- oracle: perfect foresight on scored counties.\nWhen the fleet is scarce, the risk programs have many optimal plans; a risk\nplan is replaced by the expected-loss plan whenever that plan is optimal for\nthe risk objective too, so ties never depend on roster order or solver pivots.\nThe primary setting also traces the mean-CVaR frontier at the 90% level and\nsolves integer-crew versions with their runtimes.\n\nP is (U - L) / (U - O) for mean storm losses L, U (unconditional), and O\n(oracle). The tail metric is the mean loss of the costliest 20% of test\nstorms, also computed for regret L - O, since much of a scarce fleet's tail\nloss is shortage no plan can avoid. Intervals resample whole test storms,\npaired across policies.",
+  "test_seasons": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024,
+    2025
+  ],
+  "settings": [
+    {
+      "name": "primary",
+      "fleet_fraction": 0.25,
+      "fixed_fleet": null,
+      "shortage": 4.0,
+      "idle": 1.0,
+      "customers_per_crew": 1000.0
+    }
+  ],
+  "eligibility": {
+    "rows": 1595,
+    "fit_rows": 1524,
+    "scored_rows": 1524,
+    "exclude_censored_from_fitting": false,
+    "excluded": {
+      "at_or_after_conus_landfall": 11,
+      "feed_gap": 37,
+      "overlapping_outage_window": 4,
+      "untracked_county": 19
+    }
+  },
+  "selections": {
+    "2018": {
+      "ridge": {
+        "alpha": 0.0001
+      },
+      "ridge_candidate": {
+        "alpha": 3.0
+      },
+      "knn": {
+        "k": 40
+      },
+      "tree": {
+        "max_depth": null,
+        "min_samples_leaf": 5
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 0.5,
+      "gamma": 1,
+      "quantile_alpha": 0.0
+    },
+    "2019": {
+      "ridge": {
+        "alpha": 0.01
+      },
+      "ridge_candidate": {
+        "alpha": 0.03
+      },
+      "knn": {
+        "k": 15
+      },
+      "tree": {
+        "max_depth": 3,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": null,
+      "gamma": 1,
+      "quantile_alpha": 0.1
+    },
+    "2020": {
+      "ridge": {
+        "alpha": 10.0
+      },
+      "ridge_candidate": {
+        "alpha": 0.0001
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": 3,
+        "min_samples_leaf": 20
+      },
+      "rf": {
+        "max_depth": null,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 0.5,
+      "gamma": 1,
+      "quantile_alpha": 0.0001
+    },
+    "2021": {
+      "ridge": {
+        "alpha": 0.0001
+      },
+      "ridge_candidate": {
+        "alpha": 0.0001
+      },
+      "knn": {
+        "k": 15
+      },
+      "tree": {
+        "max_depth": 2,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 16,
+        "max_features": 0.8,
+        "n_estimators": 300
+      },
+      "bandwidth": 2.0,
+      "gamma": 1,
+      "quantile_alpha": 0.01
+    },
+    "2022": {
+      "ridge": {
+        "alpha": 1.0
+      },
+      "ridge_candidate": {
+        "alpha": 0.1
+      },
+      "knn": {
+        "k": 5
+      },
+      "tree": {
+        "max_depth": null,
+        "min_samples_leaf": 5
+      },
+      "rf": {
+        "max_depth": 6,
+        "min_samples_leaf": 3,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": null,
+      "gamma": 1,
+      "quantile_alpha": 0.01
+    },
+    "2023": {
+      "ridge": {
+        "alpha": 0.3
+      },
+      "ridge_candidate": {
+        "alpha": 0.1
+      },
+      "knn": {
+        "k": 60
+      },
+      "tree": {
+        "max_depth": 2,
+        "min_samples_leaf": 3
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 3,
+        "max_features": 0.8,
+        "n_estimators": 300
+      },
+      "bandwidth": null,
+      "gamma": 1,
+      "quantile_alpha": 0.01
+    },
+    "2024": {
+      "ridge": {
+        "alpha": 0.0001
+      },
+      "ridge_candidate": {
+        "alpha": 0.0001
+      },
+      "knn": {
+        "k": 5
+      },
+      "tree": {
+        "max_depth": null,
+        "min_samples_leaf": 10
+      },
+      "rf": {
+        "max_depth": 3,
+        "min_samples_leaf": 16,
+        "max_features": 0.5,
+        "n_estimators": 300
+      },
+      "bandwidth": 2.0,
+      "gamma": 1,
+      "quantile_alpha": 0.001
+    },
+    "2025": {
+      "ridge": {
+        "alpha": 10.0
+      },
+      "ridge_candidate": {
+        "alpha": 10.0
+      },
+      "knn": {
+        "k": 40
+      },
+      "tree": {
+        "max_depth": 3,
+        "min_samples_leaf": 10
+      },
+      "rf": {
+        "max_depth": 6,
+        "min_samples_leaf": 16,
+        "max_features": 0.8,
+        "n_estimators": 300
+      },
+      "bandwidth": 1.0,
+      "gamma": 1,
+      "quantile_alpha": 0.0
+    }
+  },
+  "skipped_seasons": {},
+  "risk_plans_tied_with_expected_loss": {
+    "primary": {
+      "cvar_80": 0.19607843137254902,
+      "cvar_90": 0.2549019607843137,
+      "cvar_95": 0.47058823529411764,
+      "robust": 0.9215686274509803
+    }
+  },
+  "settings_results": {
+    "primary": {
+      "test_storms": 50,
+      "mean_oracle_loss": 1044.339838646682,
+      "unconditional_minus_oracle": 145.69913880220315,
+      "gap_share_of_unconditional": 0.12243224092923566,
+      "median_realized_demand_to_fleet": 1.2738733996838663,
+      "storms_where_fleet_binds": 28,
+      "policies": {
+        "unconditional": {
+          "mean_storm_loss": 1190.0389774488851,
+          "prescriptiveness": 0.0,
+          "prescriptiveness_95ci": [
+            0.0,
+            0.0
+          ],
+          "loss_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ],
+          "tail_loss_cvar80": 5482.74338793093,
+          "tail_loss_cvar80_95ci": [
+            2133.1468203752183,
+            9425.735785268227
+          ],
+          "tail_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ],
+          "tail_regret_cvar80": 601.9707910536786,
+          "tail_regret_minus_unconditional_95ci": [
+            0.0,
+            0.0
+          ]
+        },
+        "size_only": {
+          "mean_storm_loss": 1128.1345602197825,
+          "prescriptiveness": 0.42487840173950653,
+          "prescriptiveness_95ci": [
+            0.035742854269847496,
+            0.6401690163677631
+          ],
+          "loss_minus_unconditional_95ci": [
+            -141.28213674153503,
+            -2.5892393414100527
+          ],
+          "tail_loss_cvar80": 5166.025012460152,
+          "tail_loss_cvar80_95ci": [
+            2072.020270454869,
+            8757.079695087956
+          ],
+          "tail_minus_unconditional_95ci": [
+            -692.8266262510532,
+            -20.82014079169038
+          ],
+          "tail_regret_cvar80": 320.8901588549765,
+          "tail_regret_minus_unconditional_95ci": [
+            -676.7340552110426,
+            11.725589432421181
+          ]
+        },
+        "practitioner": {
+          "mean_storm_loss": 1126.7319182908623,
+          "prescriptiveness": 0.43450537647972415,
+          "prescriptiveness_95ci": [
+            0.029794459211011343,
+            0.65091673235491
+          ],
+          "loss_minus_unconditional_95ci": [
+            -144.8826760398898,
+            -2.0782400677116906
+          ],
+          "tail_loss_cvar80": 5154.598174241426,
+          "tail_loss_cvar80_95ci": [
+            2063.3272666841594,
+            8745.763040289754
+          ],
+          "tail_minus_unconditional_95ci": [
+            -706.4425863944487,
+            -25.644194248540444
+          ],
+          "tail_regret_cvar80": 307.21678601088837,
+          "tail_regret_minus_unconditional_95ci": [
+            -694.5697174996998,
+            8.165957739601533
+          ]
+        },
+        "ridge": {
+          "mean_storm_loss": 1121.226568164978,
+          "prescriptiveness": 0.4722911188742493,
+          "prescriptiveness_95ci": [
+            0.07216206881668097,
+            0.6902560990062262
+          ],
+          "loss_minus_unconditional_95ci": [
+            -157.3403067192882,
+            -5.477828637970063
+          ],
+          "tail_loss_cvar80": 5129.137247402721,
+          "tail_loss_cvar80_95ci": [
+            2055.045950376011,
+            8692.08092746058
+          ],
+          "tail_minus_unconditional_95ci": [
+            -747.7940658932395,
+            -36.049666592154125
+          ],
+          "tail_regret_cvar80": 274.71916975088857,
+          "tail_regret_minus_unconditional_95ci": [
+            -731.2360088323971,
+            -18.528824998714292
+          ]
+        },
+        "quantile": {
+          "mean_storm_loss": 1118.9968704495802,
+          "prescriptiveness": 0.48759455672383606,
+          "prescriptiveness_95ci": [
+            0.10581483802159743,
+            0.6955730523008263
+          ],
+          "loss_minus_unconditional_95ci": [
+            -157.93916722276595,
+            -7.662444844864723
+          ],
+          "tail_loss_cvar80": 5122.680479059492,
+          "tail_loss_cvar80_95ci": [
+            2044.2936677745538,
+            8693.421849572534
+          ],
+          "tail_minus_unconditional_95ci": [
+            -749.2217260828477,
+            -40.24964391192198
+          ],
+          "tail_regret_cvar80": 270.52603895460913,
+          "tail_regret_minus_unconditional_95ci": [
+            -733.8083272000168,
+            -21.2056779017209
+          ]
+        },
+        "knn": {
+          "mean_storm_loss": 1143.7340875667721,
+          "prescriptiveness": 0.3178116923873871,
+          "prescriptiveness_95ci": [
+            -0.20732149295138153,
+            0.6541016314143867
+          ],
+          "loss_minus_unconditional_95ci": [
+            -139.1460870462062,
+            19.39156211768702
+          ],
+          "tail_loss_cvar80": 5201.481325486433,
+          "tail_loss_cvar80_95ci": [
+            2119.577582663176,
+            8687.62320953262
+          ],
+          "tail_minus_unconditional_95ci": [
+            -742.7807999623292,
+            52.4967048270998
+          ],
+          "tail_regret_cvar80": 384.7361114290376,
+          "tail_regret_minus_unconditional_95ci": [
+            -653.8325426454917,
+            98.20248334710686
+          ]
+        },
+        "tree": {
+          "mean_storm_loss": 1135.4010209799926,
+          "prescriptiveness": 0.3750053495035918,
+          "prescriptiveness_95ci": [
+            -0.1025245803655094,
+            0.6661652083001524
+          ],
+          "loss_minus_unconditional_95ci": [
+            -142.63703124126374,
+            9.939771161266675
+          ],
+          "tail_loss_cvar80": 5181.673692572315,
+          "tail_loss_cvar80_95ci": [
+            2081.1422208788385,
+            8688.500828758248
+          ],
+          "tail_minus_unconditional_95ci": [
+            -738.5141574311377,
+            25.889736192219136
+          ],
+          "tail_regret_cvar80": 358.73588189273323,
+          "tail_regret_minus_unconditional_95ci": [
+            -654.2663019771022,
+            67.79739753529186
+          ]
+        },
+        "rf": {
+          "mean_storm_loss": 1133.5663300243605,
+          "prescriptiveness": 0.38759767483039326,
+          "prescriptiveness_95ci": [
+            -0.036526632976665946,
+            0.6578702307263994
+          ],
+          "loss_minus_unconditional_95ci": [
+            -141.68554863155865,
+            3.212119401081098
+          ],
+          "tail_loss_cvar80": 5178.56232147019,
+          "tail_loss_cvar80_95ci": [
+            2097.3096888988925,
+            8716.91530086809
+          ],
+          "tail_minus_unconditional_95ci": [
+            -721.3366021600685,
+            -4.154572599856226
+          ],
+          "tail_regret_cvar80": 351.6072404546253,
+          "tail_regret_minus_unconditional_95ci": [
+            -645.8786783841414,
+            33.152840687217825
+          ]
+        },
+        "storm_scenarios": {
+          "mean_storm_loss": 1123.5760275497958,
+          "prescriptiveness": 0.45616570177067084,
+          "prescriptiveness_95ci": [
+            0.037954923254976854,
+            0.683038930426913
+          ],
+          "loss_minus_unconditional_95ci": [
+            -152.10625478119798,
+            -2.7778317915021695
+          ],
+          "tail_loss_cvar80": 5144.014357130273,
+          "tail_loss_cvar80_95ci": [
+            2064.350943876778,
+            8720.737936955155
+          ],
+          "tail_minus_unconditional_95ci": [
+            -739.5409505332942,
+            -19.77821534207008
+          ],
+          "tail_regret_cvar80": 292.4352435351895,
+          "tail_regret_minus_unconditional_95ci": [
+            -717.9710867648854,
+            5.5581552047138265
+          ]
+        },
+        "cvar_80": {
+          "mean_storm_loss": 1135.8519201815473,
+          "prescriptiveness": 0.3719106215233065,
+          "prescriptiveness_95ci": [
+            -0.14588167721499784,
+            0.654571000578615
+          ],
+          "loss_minus_unconditional_95ci": [
+            -142.91854881114708,
+            12.6243461800507
+          ],
+          "tail_loss_cvar80": 5152.362940693214,
+          "tail_loss_cvar80_95ci": [
+            2095.213054111514,
+            8682.880680972894
+          ],
+          "tail_minus_unconditional_95ci": [
+            -762.8588421724909,
+            7.051483412151435
+          ],
+          "tail_regret_cvar80": 345.4899645153547,
+          "tail_regret_minus_unconditional_95ci": [
+            -681.119277856748,
+            64.12971486717372
+          ]
+        },
+        "cvar_90": {
+          "mean_storm_loss": 1125.5376231529956,
+          "prescriptiveness": 0.4427023716554336,
+          "prescriptiveness_95ci": [
+            -0.012180016826322346,
+            0.691902183747518
+          ],
+          "loss_minus_unconditional_95ci": [
+            -153.09430853761296,
+            1.0836178641509338
+          ],
+          "tail_loss_cvar80": 5136.419544000289,
+          "tail_loss_cvar80_95ci": [
+            2067.3647647712887,
+            8680.745631692314
+          ],
+          "tail_minus_unconditional_95ci": [
+            -771.4555310487933,
+            -18.539995493747988
+          ],
+          "tail_regret_cvar80": 296.52992135270114,
+          "tail_regret_minus_unconditional_95ci": [
+            -721.1808061542829,
+            16.916291337070028
+          ]
+        },
+        "cvar_95": {
+          "mean_storm_loss": 1126.9434002879177,
+          "prescriptiveness": 0.43305387855877525,
+          "prescriptiveness_95ci": [
+            0.00529110719355916,
+            0.6735948974524895
+          ],
+          "loss_minus_unconditional_95ci": [
+            -149.0836799342254,
+            -0.45744469238707475
+          ],
+          "tail_loss_cvar80": 5152.067384979451,
+          "tail_loss_cvar80_95ci": [
+            2070.3595140978127,
+            8716.594492842269
+          ],
+          "tail_minus_unconditional_95ci": [
+            -741.5310768336149,
+            -17.64486095766242
+          ],
+          "tail_regret_cvar80": 305.91590760474674,
+          "tail_regret_minus_unconditional_95ci": [
+            -705.3869379042213,
+            15.00106670101098
+          ]
+        },
+        "robust": {
+          "mean_storm_loss": 1123.9298732755612,
+          "prescriptiveness": 0.45373709629863807,
+          "prescriptiveness_95ci": [
+            0.03332675223233841,
+            0.677733900244363
+          ],
+          "loss_minus_unconditional_95ci": [
+            -151.25978809996695,
+            -2.380780902557007
+          ],
+          "tail_loss_cvar80": 5144.014357130273,
+          "tail_loss_cvar80_95ci": [
+            2059.9954199338354,
+            8720.737936955155
+          ],
+          "tail_minus_unconditional_95ci": [
+            -739.5409505332942,
+            -23.032013726660082
+          ],
+          "tail_regret_cvar80": 292.4352435351895,
+          "tail_regret_minus_unconditional_95ci": [
+            -717.9710867648854,
+            7.37107470974291
+          ]
+        }
+      }
+    }
+  },
+  "frontier": [
+    {
+      "risk_weight": 0.0,
+      "mean_predicted_loss": 1053.9941648941806,
+      "mean_predicted_cvar90": 5881.689225531997,
+      "mean_predicted_scored_loss": 1022.7984149826599,
+      "mean_realized_loss": 1123.5760275497953,
+      "realized_tail_cvar80": 5144.014357130273
+    },
+    {
+      "risk_weight": 0.25,
+      "mean_predicted_loss": 1054.663897845972,
+      "mean_predicted_cvar90": 5877.183844890845,
+      "mean_predicted_scored_loss": 1023.5382219437478,
+      "mean_realized_loss": 1123.2107534972974,
+      "realized_tail_cvar80": 5137.993845643116
+    },
+    {
+      "risk_weight": 0.5,
+      "mean_predicted_loss": 1056.686447786491,
+      "mean_predicted_cvar90": 5873.786785810572,
+      "mean_predicted_scored_loss": 1025.5591033526262,
+      "mean_realized_loss": 1123.320264640083,
+      "realized_tail_cvar80": 5134.027171434026
+    },
+    {
+      "risk_weight": 0.75,
+      "mean_predicted_loss": 1060.212967987638,
+      "mean_predicted_cvar90": 5871.418818806546,
+      "mean_predicted_scored_loss": 1028.6437449272155,
+      "mean_realized_loss": 1124.7902506741607,
+      "realized_tail_cvar80": 5136.215541984282
+    },
+    {
+      "risk_weight": 0.9,
+      "mean_predicted_loss": 1061.5003723789914,
+      "mean_predicted_cvar90": 5871.103390768781,
+      "mean_predicted_scored_loss": 1029.9325761920272,
+      "mean_realized_loss": 1125.6347190541624,
+      "realized_tail_cvar80": 5136.352854580633
+    },
+    {
+      "risk_weight": 1.0,
+      "mean_predicted_loss": 1061.5862141407483,
+      "mean_predicted_cvar90": 5871.096107690257,
+      "mean_predicted_scored_loss": 1030.0029717977873,
+      "mean_realized_loss": 1125.5376231529956,
+      "realized_tail_cvar80": 5136.419544000289
+    }
+  ],
+  "integer": {
+    "storms": 50,
+    "mean_storm_scenarios_full_fleet_loss": 1123.5760275497953,
+    "mean_storm_scenarios_loss": 1124.3102479373633,
+    "mean_integer_storm_scenarios_loss": 1125.72592,
+    "mean_cvar_90_full_fleet_loss": 1125.5376231529956,
+    "mean_cvar_90_loss": 1125.944510965726,
+    "mean_integer_cvar_90_loss": 1128.19932,
+    "median_cvar_90_seconds": 0.004444078999767953,
+    "median_integer_cvar_90_seconds": 0.03024477599956299,
+    "max_integer_cvar_90_seconds": 3.04710191499953,
+    "integer_cvar_90_time_limited": 0,
+    "integer_time_limit_seconds": 60.0,
+    "integer_relative_gap": 0.0001
+  },
+  "seconds": 216.1,
+  "design": {
+    "name": "adopted",
+    "candidate": "C3",
+    "label": "adopted, not confirmed",
+    "source": "storm_join/results/candidates/report.json: the pre-registered evaluation of storm_join/forecast_candidates_plan.json adopted C3 by Path A, not confirmed by Holm at 0.05, and its combination chose C3 for the feature policies and the point forecast",
+    "linear_extras": [
+      "pw_sq",
+      "ha_q90"
+    ],
+    "neighbor_extras": [
+      "pw",
+      "ha_q90"
+    ],
+    "point_model": "ridge",
+    "point_extras": [
+      "pw_sq",
+      "ha_q90"
+    ],
+    "linear_models": "Ridge, Lasso and Elastic Net in regression.py, the Ridge behind the rolling 'ridge' plan, the linear quantile regression behind 'quantile', and the backtest's Ridge point forecast",
+    "neighbor_models": "kNN, CART and the random forest (neighbor_prediction.py, the rolling knn, tree and rf plans, the backtest's neighbor plans) and the joint storm scenarios behind storm_scenarios, cvar_80, cvar_90, cvar_95 and robust",
+    "fill_rule": "pw_peak_kt is never filled; a missing ha_q90_frac takes the storm-weighted median of x_ha_q90 over the fitting rows of the model being fitted (values and counts under 'fills')",
+    "fleets": "every fleet is sized by the 11-feature base Ridge, the problem definition; adoption never changes fleet sizing, the fixed-split backtest's 25-crew budget, or the unconditional, size_only, practitioner and oracle policies",
+    "original_design": "pass --original (design='original') for the pre-adoption 11-feature design",
+    "feature_names": {
+      "base": [
+        "log_customers_served",
+        "log_land_area_km2",
+        "max_34kt_overlap_share",
+        "max_50kt_overlap_share",
+        "first_34kt_overlap_hours",
+        "max_overlapping_forecast_wind_kt",
+        "available_34kt_forecast_steps",
+        "log_fcst_closest_approach_km",
+        "fcst_closest_approach_hours",
+        "fcst_vmax_at_closest_approach_kt",
+        "fcst_forward_speed_kmh"
+      ],
+      "linear": [
+        "log_customers_served",
+        "log_land_area_km2",
+        "max_34kt_overlap_share",
+        "max_50kt_overlap_share",
+        "first_34kt_overlap_hours",
+        "max_overlapping_forecast_wind_kt",
+        "available_34kt_forecast_steps",
+        "log_fcst_closest_approach_km",
+        "fcst_closest_approach_hours",
+        "fcst_vmax_at_closest_approach_kt",
+        "fcst_forward_speed_kmh",
+        "pw_sq",
+        "ha_q90"
+      ],
+      "neighbor": [
+        "log_customers_served",
+        "log_land_area_km2",
+        "max_34kt_overlap_share",
+        "max_50kt_overlap_share",
+        "first_34kt_overlap_hours",
+        "max_overlapping_forecast_wind_kt",
+        "available_34kt_forecast_steps",
+        "log_fcst_closest_approach_km",
+        "fcst_closest_approach_hours",
+        "fcst_vmax_at_closest_approach_kt",
+        "fcst_forward_speed_kmh",
+        "pw",
+        "ha_q90"
+      ]
+    },
+    "rolling_fleets": "11-feature base Ridge with selections[*]['ridge'], checked in every season; selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge plan; rolling_forecasts.csv holds both as current_fraction and candidate_fraction",
+    "fills": {
+      "2018": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.2830514248871143
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.2830514248871143
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.2830514248871143
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2019": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.2821456679386904
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2020": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.240076940688045
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2021": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.1544393726014053
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2022": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0949935802571007
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2023": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0765508023809494
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2024": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0663568395435084
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      },
+      "2025": {
+        "selection": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.053673521739018
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            },
+            "validation_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        },
+        "test": {
+          "linear": {
+            "fill_values": {
+              "ha_q90": -2.0582178388452532
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "neighbor": {
+            "fill_values": {
+              "ha_q90": -2.0582178388452532
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          },
+          "point": {
+            "fill_values": {
+              "ha_q90": -2.0582178388452532
+            },
+            "fit_rows_filled": {
+              "ha_q90": 0
+            },
+            "query_rows_filled": {
+              "ha_q90": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "commit": "2b11fa21031da4e9fb51dc3c30516dcad88f7298",
+    "storm_join_files_changed_since_commit": [
+      "storm_join/results/expected_allocation_summary.json",
+      "storm_join/results/neighbor_metrics.json",
+      "storm_join/results/regression_metrics.json",
+      "storm_join/results/rolling_integer.csv",
+      "storm_join/results/rolling_summary.json",
+      "storm_join/results/sensitivity_censored/rolling_integer.csv",
+      "storm_join/results/sensitivity_censored/rolling_summary.json"
+    ],
+    "input": "/tmp/tmp0nav3b8y/county_storm.csv",
+    "input_sha256": "b310ecab7984baa9aa6a453ebf408fafeaf0e21ece8394983fba45f3de1421fe",
+    "features": "/tmp/tmp0nav3b8y/candidate_features.csv",
+    "features_sha256": "6a65dd4e50259807efea730610da5ecb04c7c23d9ca29649ede39bb0aaa3cc2c",
+    "features_read": true
+  },
+  "refit_without": {
+    "storm_id": "AL062018",
+    "input": "/home/user/mlopt-project/storm_join/results/county_storm.csv",
+    "input_sha256": "43ae4cc8c64287fe4118e435d0efb0a4710068700965ef544fef72517afe0741",
+    "features": "/home/user/mlopt-project/storm_join/results/candidate_features.csv",
+    "features_sha256": "1d7431cbe92af8830d1d76f4d2be921a2b76fba96fafbfd004697c04d7ec4101",
+    "note": "the run's own input and features are these files without the storm's rows"
+  }
+}

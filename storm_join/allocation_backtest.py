@@ -12,6 +12,16 @@ and Kallus: every county receives the same pooled distribution of excess
 demand. The size-only policy, which scales the pooled distribution of
 fractions out by each county's customers served, is reported as a policy of
 its own, so its P shows what county size alone is worth.
+
+The forecast policies use the adopted forecast design by default
+(regression.ADOPTED_CANDIDATE): the kNN, CART and random-forest plans its
+neighbor design, the Ridge point forecast its linear design. The 25-crew
+budget and the size-only, unconditional and perfect-foresight policies do not
+depend on the design. ``--original`` runs the pre-adoption 11-feature design
+and needs an --output-dir outside storm_join/results. The backtest takes no
+part in the pre-registered evaluation, so it refuses any output folder inside
+results/candidates. The SPO+ experiments import this module's helpers with
+their 11-feature defaults, which adoption does not change.
 """
 
 import argparse
@@ -27,8 +37,9 @@ import numpy as np
 
 from .neighbor_prediction import GRIDS, feature_views, fit_weights, write_csv
 from .regression import (
-    ALPHAS, RESULTS, SPLIT_YEARS, capped_excess, errors, exposure_array, features_for, fraction_out,
-    guard_output_dir, load_splits, modeling_arrays, prepare_fit,
+    ALPHAS, RESULTS, SPLIT_YEARS, Design, add_design_arguments, adopted_design_record, candidate_features_path,
+    capped_excess, errors, exposure_array, fill_report, forecast_entry, fraction_out, guard_outside_candidates,
+    guard_output_dir, load_splits, modeling_arrays, prepare_fit, read_table, requested_design, run_provenance,
 )
 
 
@@ -43,7 +54,12 @@ SOLVER = Path(__file__).with_name("solve_expected_allocation.jl")
 def forecast_rosters(input_path, years):
     """Group every forecast row by advisory and sort counties by FIPS."""
     with input_path.open(newline="", encoding="utf-8-sig") as stream:
-        rows = [row for row in csv.DictReader(stream) if int(row["season"]) in years]
+        return group_rosters(csv.DictReader(stream), years)
+
+
+def group_rosters(rows, years):
+    """Group the rows of the given seasons by advisory, as forecast_rosters does for a file."""
+    rows = [row for row in rows if int(row["season"]) in years]
     rows.sort(key=lambda row: (row["decision_issued_utc"], row["storm_id"], row["fips_code"]))
     rosters = {
         key: list(group)
@@ -54,21 +70,32 @@ def forecast_rosters(input_path, years):
     return {storm_id: counties for (_, storm_id), counties in rosters.items()}
 
 
-def forecast_design(fit_rows, rosters):
+def forecast_design(fit_rows, rosters, extras=()):
     """Align fitting arrays with the full query roster and verify chronology.
 
     Returns the fitting features, fractions of customers out, storm weights,
     and excess demand in crews, then the query features and customers served.
+    ``extras`` appends candidate columns after the 11 base columns, with any
+    fill fixed on the fitting rows; the default is the base design.
     """
     query_rows = [row for counties in rosters.values() for row in counties]
     latest_outcome = max(datetime.fromisoformat(row["outage_window_end_exclusive_utc"]) for row in fit_rows)
     first_query = min(datetime.fromisoformat(row["decision_issued_utc"]) for row in query_rows)
     if latest_outcome > first_query or {row["storm_id"] for row in fit_rows} & rosters.keys():
         raise ValueError("Each fitting outcome must close before the query block and belong to a prior storm")
-    features, customers, prior = modeling_arrays(fit_rows)
-    query_x = np.asarray([features_for(row) for row in query_rows])
+    design = Design.fit(fit_rows, extras)
+    features, customers, prior = modeling_arrays(fit_rows, design)
+    query_x = design.matrix(query_rows)
     fraction = fraction_out(customers, exposure_array(fit_rows))
     return (features, fraction, prior, customers / CUSTOMERS_PER_CREW), (query_x, exposure_array(query_rows))
+
+
+def design_arrays(fit_rows, rosters, extras):
+    """One forecast design's fitted Design (its fills fixed on the fitting rows), fitting matrix and query matrix.
+
+    With no extras these are the 11 base columns that forecast_design returns by default."""
+    (fit_x, *_), (query_x, _) = forecast_design(fit_rows, rosters, extras)
+    return Design.fit(fit_rows, extras), fit_x, query_x
 
 
 def scenario_distributions(fit_fraction, weights, query_customers):
@@ -198,11 +225,15 @@ def point_forecast_dispatch(forecast, rosters):
     ])
 
 
-def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, query_x, parameters=None):
-    """Fit Ridge on fractions, choosing alpha by validation RMSE in customers out unless given."""
+def ridge_fraction_forecast(fit_x, fit_fraction, prior, eligible_validation, query_x, parameters=None, design=None):
+    """Fit Ridge on fractions, choosing alpha by validation RMSE in customers out unless given.
+
+    ``design`` is the fitted Design behind ``fit_x`` and ``query_x``; the validation rows use it too, with the
+    fitting rows' fills. The default is the 11-column base design.
+    """
     fit = prepare_fit(fit_x, fit_fraction, prior)
     if parameters is None:
-        val_x, val_y, val_weights = modeling_arrays(eligible_validation)
+        val_x, val_y, val_weights = modeling_arrays(eligible_validation, design)
         val_n = exposure_array(eligible_validation)
         parameters = min(
             ({"alpha": alpha} for alpha in ALPHAS),
@@ -274,24 +305,39 @@ def decision_rows(rosters, eligible, forecasts, dispatch):
         }
 
 
-def run(input_path, output_dir, solver="python", julia="julia"):
-    """Select on validation loss, then refit once and score the held-out storms."""
-    eligible, audit, _ = load_splits(input_path)
-    rosters = {split: forecast_rosters(input_path, SPLIT_YEARS[split]) for split in ("validation", "test")}
+def run(input_path, output_dir, solver="python", julia="julia", design=None, features_path=None):
+    """Select on validation loss, then refit once and score the held-out storms.
+
+    By default the kNN, CART and random-forest plans use the adopted design's neighbor design and the Ridge point
+    forecast its linear design, each filled from its fitting rows, and the summary records the design and its
+    provenance; ``design="original"`` uses the 11 base columns. The budget and the size_only, unconditional and
+    oracle policies are the same in either design. An output folder inside results/candidates is refused.
+    """
+    guard_outside_candidates(output_dir, "allocation_backtest")
+    guard_output_dir(output_dir, design=design)
+    forecast = forecast_entry(None, design)
+    read_path = candidate_features_path(forecast, features_path)
+    eligible, audit, _ = load_splits(input_path, read_path)
+    rows = read_table(input_path, read_path)
+    rosters = {split: group_rosters(rows, SPLIT_YEARS[split]) for split in ("validation", "test")}
+    linear, neighbor = ((), ()) if forecast is None else (forecast.linear, forecast.neighbor)
     settings = [(name, parameters) for name, grid in GRIDS.items() for parameters in grid]
     policy_names = [*GRIDS, "ridge", "size_only", "unconditional"]
 
     print(f"Fitting and solving {len(settings)} candidates on the validation rosters", flush=True)
-    (train_x, fractions, prior, crews), (validation_x, validation_customers) = forecast_design(
-        eligible["train"], rosters["validation"])
+    # The fractions, storm weights, crews and customers do not depend on the design; the features do.
+    (_, fractions, prior, crews), (_, validation_customers) = forecast_design(eligible["train"], rosters["validation"])
+    neighbor_design, train_x, validation_x = design_arrays(eligible["train"], rosters["validation"], neighbor)
     views = feature_views(train_x, validation_x)
     weights = [fit_weights(name, parameters, views, fractions) for name, parameters in settings]
     plans = solve_allocations(fractions, weights, rosters["validation"], validation_customers, solver, julia)
     size_only = size_only_dispatch(fractions, prior, rosters["validation"], validation_customers)
     baseline = unconditional_dispatch(crews, prior, rosters["validation"])
     # Reproduce the forecast notebook's Ridge tuning on eligible validation rows.
+    linear_design, linear_train_x, linear_validation_x = design_arrays(eligible["train"], rosters["validation"],
+                                                                       linear)
     ridge_fraction, ridge_parameters = ridge_fraction_forecast(
-        train_x, fractions, prior, eligible["validation"], validation_x)
+        linear_train_x, fractions, prior, eligible["validation"], linear_validation_x, design=linear_design)
     ridge_plan = point_forecast_dispatch(ridge_fraction * validation_customers, rosters["validation"])
     validation, _ = score_allocations(
         rosters["validation"], eligible["validation"], np.vstack([plans, ridge_plan, size_only, baseline]),
@@ -321,13 +367,16 @@ def run(input_path, output_dir, solver="python", julia="julia"):
     print("Refitting the selected models on training and validation outcomes", flush=True)
     selected_settings = [settings[i] for i in selected_indices.values()]
     fit_rows = eligible["train"] + eligible["validation"]
-    (refit_x, fractions, prior, crews), (test_x, test_customers) = forecast_design(fit_rows, rosters["test"])
+    (_, fractions, prior, crews), (_, test_customers) = forecast_design(fit_rows, rosters["test"])
+    neighbor_refit, refit_x, test_x = design_arrays(fit_rows, rosters["test"], neighbor)
     views = feature_views(refit_x, test_x)
     weights = [fit_weights(name, parameters, views, fractions) for name, parameters in selected_settings]
     plans = solve_allocations(fractions, weights, rosters["test"], test_customers, solver, julia)
     size_only = size_only_dispatch(fractions, prior, rosters["test"], test_customers)
     baseline = unconditional_dispatch(crews, prior, rosters["test"])
-    ridge_fraction, _ = ridge_fraction_forecast(refit_x, fractions, prior, None, test_x, ridge_parameters)
+    linear_refit, linear_refit_x, linear_test_x = design_arrays(fit_rows, rosters["test"], linear)
+    ridge_fraction, _ = ridge_fraction_forecast(linear_refit_x, fractions, prior, None, linear_test_x,
+                                                ridge_parameters)
     ridge_forecast = ridge_fraction * test_customers
     ridge_plan = point_forecast_dispatch(ridge_forecast, rosters["test"])
     test, oracle_plan = score_allocations(
@@ -375,6 +424,23 @@ def run(input_path, output_dir, solver="python", julia="julia"):
         "test_mean_realized_storm_loss": float(test_losses[-3]),
         "test_prescriptiveness": prescriptiveness(test_losses[-3], test_baseline, test_oracle),
     }
+    if forecast is not None:
+        validation_rows = [row for counties in rosters["validation"].values() for row in counties]
+        test_rows = [row for counties in rosters["test"].values() for row in counties]
+        report["design"] = adopted_design_record(
+            feature_names={"linear": list(linear_design.feature_names),
+                           "neighbor": list(neighbor_design.feature_names)},
+            forecast_policies={"knn": "neighbor", "tree": "neighbor", "rf": "neighbor", "ridge": "linear"},
+            unchanged=f"the {FLEET_BUDGET}-crew budget and the size_only, unconditional and oracle policies",
+            fills={"train": {"linear": fill_report(linear_design, eligible["train"],
+                                                   {"validation_roster": validation_rows,
+                                                    "validation_eligible": eligible["validation"]}),
+                             "neighbor": fill_report(neighbor_design, eligible["train"],
+                                                     {"validation_roster": validation_rows})},
+                   "train_and_validation": {"linear": fill_report(linear_refit, fit_rows, {"test_roster": test_rows}),
+                                            "neighbor": fill_report(neighbor_refit, fit_rows,
+                                                                    {"test_roster": test_rows})}})
+        report["provenance"] = run_provenance(input_path, forecast, features_path)
     report["models"]["size_only"] = {
         "parameters": None,
         "validation_candidates": 1,
@@ -420,9 +486,12 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=RESULTS)
     parser.add_argument("--solver", choices=("python", "julia"), default="python")
     parser.add_argument("--julia", default="julia", help="Julia executable with JuMP and Gurobi installed")
+    add_design_arguments(parser, candidates=False)
     args = parser.parse_args()
-    guard_output_dir(args.output_dir)
-    run(args.input, args.output_dir, args.solver, args.julia)
+    guard_outside_candidates(args.output_dir, "allocation_backtest")
+    guard_output_dir(args.output_dir, design=requested_design(args))
+    run(args.input, args.output_dir, args.solver, args.julia, design=requested_design(args),
+        features_path=args.features)
 
 
 if __name__ == "__main__":

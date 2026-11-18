@@ -3,6 +3,11 @@
 Run from the project root with `python -m storm_join.spo_continuous`. Each
 fitting block sets the knots from its own observed demands. Both models share
 features, targets, initialization, optimizer, tuning grid, and exact oracle.
+
+The features are the 11 base features (regression.FEATURE_NAMES): the
+experiment compares loss functions, and adopting the C3 forecast design does
+not change it. The helpers it imports from allocation_backtest and regression
+keep their 11-feature defaults, and its rows carry no candidate columns.
 """
 
 import argparse

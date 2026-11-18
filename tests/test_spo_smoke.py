@@ -8,7 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("pyepo")
 
-from storm_join import spo_continuous, spo_plus  # noqa: E402
+from storm_join import regression, spo_continuous, spo_plus  # noqa: E402
 from storm_join.spo_oracle import CrewGridOracle, marginal_costs  # noqa: E402
 
 
@@ -38,6 +38,9 @@ def test_spo_plus_grid_experiment_runs(county_storm_csv, tmp_path, monkeypatch):
     assert set(summary["by_fleet_regime"]["test"]) == {"binding", "slack"}
     test = summary["benchmarks"]["test"]
     assert test["unconditional_loss"] >= test["oracle_loss"] - 1e-9
+    # SPO+ compares loss functions on the 11 base features; the adopted forecast design does not reach it.
+    assert summary["linear_model"]["feature_names"] == list(regression.FEATURE_NAMES)
+    assert len(summary["linear_model"]["coefficients"][0]) == len(regression.FEATURE_NAMES) == 11
 
 
 def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
@@ -46,6 +49,7 @@ def test_spo_continuous_experiment_runs(county_storm_csv, monkeypatch):
     monkeypatch.setattr(spo_continuous, "LEARNING_RATES", (0.001,))
     report, grid, history, storms = spo_continuous.compare(county_storm_csv)
     assert set(report["models"]) == {"mse", "spo_plus"}
+    assert report["linear_model"]["feature_names"] == list(regression.FEATURE_NAMES)
     assert report["benchmarks"]["test"]["unconditional_loss"] >= report["benchmarks"]["test"]["oracle_loss"] - 1e-9
     for split in ("validation", "test"):
         regimes = report["by_fleet_regime"][split]

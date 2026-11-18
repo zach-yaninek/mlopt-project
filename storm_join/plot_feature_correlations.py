@@ -1,12 +1,22 @@
 """Plot Pearson correlations on the feature matrix used for the final refit.
 
+The matrix is the regularized regressions' design as regression_metrics.json
+records it: with the adopted C3 design, the 11 base features plus the
+parametric wind term pw_sq and the routine outage quantile x_ha_q90, read from
+candidate_features.csv and filled as the final refit filled them.
+
 From the project root, run:
   uv run --python 3.13 --with-requirements storm_join/requirements.txt \
     --with matplotlib==3.10.7 python -m storm_join.plot_feature_correlations
 """
 
+import json
+
 from .plot_results import INK, MUTED, PLOTS, RESULTS, heading, np, plt
-from .regression import FEATURE_NAMES, SPLIT_YEARS, load_splits, modeling_arrays
+from .regression import (
+    ADOPTED_CANDIDATE, CANDIDATE_FEATURES, CANDIDATES, EXTRA_TRANSFORMS, FEATURE_NAMES, SPLIT_YEARS, Design,
+    load_splits, modeling_arrays,
+)
 
 
 LABELS = {
@@ -21,7 +31,32 @@ LABELS = {
     "fcst_closest_approach_hours": "Hours to closest approach",
     "fcst_vmax_at_closest_approach_kt": "Wind at closest approach",
     "fcst_forward_speed_kmh": "Forward speed",
+    # The adopted design's candidate columns (regression.EXTRA_TRANSFORMS).
+    "pw": "Parametric peak wind",
+    "pw_sq": "Parametric wind excess²",
+    "ha_q90": "Log routine outage q90",
 }
+
+
+def saved_design(metrics_path):
+    """The feature names a saved metrics file records and the candidate extras among them, checked against the
+    11 base features."""
+    names = json.loads(metrics_path.read_text())["feature_names"]
+    extras = tuple(names[len(FEATURE_NAMES):])
+    if tuple(names[:len(FEATURE_NAMES)]) != FEATURE_NAMES or any(name not in EXTRA_TRANSFORMS for name in extras):
+        raise ValueError(f"{metrics_path} records unexpected features {names}")
+    return names, extras
+
+
+def design_note(extras, models):
+    """A footnote naming the candidate columns of the adopted design, or nothing for the 11 base features."""
+    if not extras:
+        return None
+    adopted = ADOPTED_CANDIDATE if extras in (CANDIDATES[ADOPTED_CANDIDATE].linear,
+                                              CANDIDATES[ADOPTED_CANDIDATE].neighbor) else None
+    columns = [LABELS[name][0].lower() + LABELS[name][1:] for name in extras]
+    listed = columns[0] if len(columns) == 1 else ", ".join(columns[:-1]) + " and " + columns[-1]
+    return f"{models} inputs{f' in the adopted {adopted} design' if adopted else ''}: the 11 base features, {listed}."
 
 
 def weighted_correlations(features, weights):
@@ -36,10 +71,11 @@ def weighted_correlations(features, weights):
 
 
 def main():
-    """Render the correlations for the fit sample that produced the holdout forecasts."""
-    splits, _, _ = load_splits(RESULTS / "county_storm.csv")
+    """Render the correlations for the fit sample that produced the holdout forecasts, on the saved design."""
+    names, extras = saved_design(RESULTS / "regression_metrics.json")
+    splits, _, _ = load_splits(RESULTS / "county_storm.csv", CANDIDATE_FEATURES if extras else None)
     fit_rows = splits["train"] + splits["validation"]
-    features, _, weights = modeling_arrays(fit_rows)
+    features, _, weights = modeling_arrays(fit_rows, Design.fit(fit_rows, extras))
     correlations = weighted_correlations(features, weights)
 
     fig = plt.figure(figsize=(11.4, 8.8))
@@ -51,7 +87,7 @@ def main():
     color_ax = fig.add_axes((0.731, 0.235, 0.018, 0.59))
     palette = plt.colormaps["RdBu_r"].with_extremes(bad="#e7ebf1")
     heatmap = ax.imshow(np.ma.masked_invalid(correlations), cmap=palette, vmin=-1, vmax=1)
-    labels = [LABELS[name] for name in FEATURE_NAMES]
+    labels = [LABELS[name] for name in names]
     positions = np.arange(len(labels))
     ax.set_xticks(positions, labels, rotation=39, ha="right", rotation_mode="anchor")
     ax.set_yticks(positions, labels)
@@ -71,9 +107,11 @@ def main():
     scale.set_label("Weighted Pearson r", color=MUTED, labelpad=10)
     scale.ax.tick_params(length=0, pad=5, labelcolor=MUTED, labelsize=9)
     scale.outline.set_visible(False)
-    if np.isnan(correlations).any():
-        fig.text(0.055, 0.039, "Gray cells indicate zero variance in at least one feature. Their correlations are undefined.",
-                 fontsize=10, color=MUTED)
+    notes = [note for note in (design_note(extras, "Ridge, Lasso and Elastic Net"),
+                               "Gray cells indicate zero variance in at least one feature. Their correlations are "
+                               "undefined." if np.isnan(correlations).any() else None) if note]
+    for position, note in enumerate(reversed(notes)):
+        fig.text(0.055, 0.039 + 0.026 * position, note, fontsize=10, color=MUTED)
 
     PLOTS.mkdir(exist_ok=True)
     output = PLOTS / "04_feature_correlations.png"

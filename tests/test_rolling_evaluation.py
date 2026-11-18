@@ -12,7 +12,7 @@ from storm_join import rolling_evaluation  # noqa: E402
 
 
 @pytest.fixture
-def evaluated(county_storm_csv, tmp_path, monkeypatch):
+def evaluated(county_storm_csv, candidate_features_csv, tmp_path, monkeypatch):
     monkeypatch.setattr(rolling_evaluation, "GRIDS", {
         "knn": [{"k": 5}, {"k": 10}],
         "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
@@ -21,8 +21,11 @@ def evaluated(county_storm_csv, tmp_path, monkeypatch):
     monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None, 1.0))
     monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1, 2))
     monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 40)
-    summary = rolling_evaluation.run(county_storm_csv, tmp_path, seasons=(2023, 2024))
-    return summary, tmp_path
+    # The adopted design, as the main run uses; its forecasts read the synthetic candidate features.
+    output = tmp_path / "rolling"
+    summary = rolling_evaluation.run(county_storm_csv, output, seasons=(2023, 2024),
+                                     features_path=candidate_features_csv)
+    return summary, output
 
 
 def read(path):
@@ -121,19 +124,21 @@ def test_robust_worst_case_matches_enumeration():
             assert rolling_evaluation.robust_worst_case(crews, nominal, deviation, gamma, 4.0, 1.0) == pytest.approx(worst)
 
 
-def test_skipped_seasons_are_recorded(county_storm_csv, tmp_path, monkeypatch):
+def test_skipped_seasons_are_recorded(county_storm_csv, candidate_features_csv, tmp_path, monkeypatch):
     monkeypatch.setattr(rolling_evaluation, "GRIDS", {"knn": [{"k": 5}], "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
                                                       "rf": [{"max_depth": 2, "min_samples_leaf": 5, "max_features": 0.8,
                                                               "n_estimators": 10}]})
     monkeypatch.setattr(rolling_evaluation, "SCENARIO_BANDWIDTHS", (None,))
     monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
     monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 10)
-    summary = rolling_evaluation.run(county_storm_csv, tmp_path, seasons=(2016, 2023, 2030))
+    summary = rolling_evaluation.run(county_storm_csv, tmp_path / "run", seasons=(2016, 2023, 2030),
+                                     features_path=candidate_features_csv)
     assert set(summary["skipped_seasons"]) == {"2016", "2030"} and summary["test_seasons"] == [2023]
     assert summary["skipped_seasons"]["2030"]["reason"] == "no storm triggered"
 
 
-def test_summary_records_eligibility_and_settings_can_be_restricted(county_storm_csv, tmp_path, monkeypatch):
+def test_summary_records_eligibility_and_settings_can_be_restricted(county_storm_csv, candidate_features_csv, tmp_path,
+                                                                   monkeypatch):
     monkeypatch.setattr(rolling_evaluation, "GRIDS", {
         "knn": [{"k": 5}], "tree": [{"max_depth": 2, "min_samples_leaf": 5}],
         "rf": [{"max_depth": 3, "min_samples_leaf": 5, "max_features": 0.8, "n_estimators": 20}],
@@ -142,17 +147,19 @@ def test_summary_records_eligibility_and_settings_can_be_restricted(county_storm
     monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
     monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 20)
     summary = rolling_evaluation.run(county_storm_csv, tmp_path / "primary_only", seasons=(2023,),
-                                     setting_names=["primary"])
+                                     setting_names=["primary"], features_path=candidate_features_csv)
     assert list(summary["settings_results"]) == ["primary"]
     eligibility = summary["eligibility"]
     assert eligibility["exclude_censored_from_fitting"] is False
     assert eligibility["rows"] >= eligibility["scored_rows"] == eligibility["fit_rows"] > 0
     assert sum(eligibility["excluded"].values()) == eligibility["rows"] - eligibility["fit_rows"]
     with pytest.raises(ValueError):
-        rolling_evaluation.run(county_storm_csv, tmp_path / "none", seasons=(2023,), setting_names=["no_such_setting"])
+        rolling_evaluation.run(county_storm_csv, tmp_path / "none", seasons=(2023,), setting_names=["no_such_setting"],
+                               features_path=candidate_features_csv)
 
 
-def test_censored_labels_leave_fitting_but_stay_scored_under_the_switch(county_storm_csv, tmp_path, monkeypatch):
+def test_censored_labels_leave_fitting_but_stay_scored_under_the_switch(county_storm_csv, candidate_features_csv,
+                                                                        tmp_path, monkeypatch):
     from storm_join import regression
 
     rows = read(county_storm_csv)
@@ -172,7 +179,8 @@ def test_censored_labels_leave_fitting_but_stay_scored_under_the_switch(county_s
     monkeypatch.setattr(rolling_evaluation, "ROBUST_GAMMAS", (1,))
     monkeypatch.setattr(rolling_evaluation, "BOOTSTRAP_DRAWS", 20)
     monkeypatch.setattr(regression, "EXCLUDE_CENSORED", True)
-    summary = rolling_evaluation.run(path, tmp_path / "sensitivity", seasons=(2022, 2023), setting_names=["primary"])
+    summary = rolling_evaluation.run(path, tmp_path / "sensitivity", seasons=(2022, 2023), setting_names=["primary"],
+                                     features_path=candidate_features_csv)
     eligibility = summary["eligibility"]
     assert eligibility["exclude_censored_from_fitting"] is True and eligibility["excluded"]["censored_peak"] == 3
     assert eligibility["scored_rows"] == eligibility["fit_rows"] + 3

@@ -95,3 +95,44 @@ def county_storm_csv(tmp_path):
         writer.writeheader()
         writer.writerows(synthetic_rows())
     return path
+
+
+CANDIDATE_FIELDS = ["storm_id", "fips_code", "pw_peak_kt", "ha_q90_frac", "ha_valid_days", "ha_filled"]
+
+
+def synthetic_candidate_features(rows, seed=1, missing_every=13):
+    """Candidate columns in the candidate_features.csv schema for every synthetic row.
+
+    The parametric wind rises with forecast strength and falls with distance. The routine outage fraction is
+    lognormal; every ``missing_every``-th row has none, so the fit-time median fill applies in every season, and
+    a few rows exceed one, which the transform caps.
+    """
+    rng = np.random.default_rng(seed)
+    features = []
+    for index, row in enumerate(rows):
+        strength, distance = float(row["max_overlapping_forecast_wind_kt"]), float(row["fcst_closest_approach_km"])
+        wind = strength * np.exp(-distance / 150) + rng.uniform(0, 5)
+        q90 = 1.5 if index % 97 == 40 else float(rng.lognormal(-4.5, 1.2))
+        missing = index % missing_every == 5
+        features.append({
+            "storm_id": row["storm_id"], "fips_code": row["fips_code"], "pw_peak_kt": round(float(wind), 4),
+            "ha_q90_frac": "" if missing else round(q90, 8), "ha_valid_days": 0 if missing else 361,
+            "ha_filled": int(missing),
+        })
+    return features
+
+
+def write_candidate_features(path, rows):
+    with path.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=CANDIDATE_FIELDS)
+        writer.writeheader()
+        writer.writerows(synthetic_candidate_features(rows))
+    return path
+
+
+@pytest.fixture
+def candidate_features_csv(county_storm_csv, tmp_path):
+    """Synthetic candidate features keyed one to one with the county_storm_csv table."""
+    with county_storm_csv.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    return write_candidate_features(tmp_path / "candidate_features.csv", rows)

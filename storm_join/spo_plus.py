@@ -3,6 +3,12 @@
 Run `python -m storm_join.spo_plus` from the project root. All policies in
 this comparison allocate on the same quarter-crew grid. Historical reporting
 eligibility masks the scored loss, and is never a model input.
+
+The experiment compares loss functions on the 11 base features
+(regression.FEATURE_NAMES), for SPO+, least squares and the neighbor and Ridge
+comparators alike. Adopting the C3 forecast design does not change it: the
+helpers it imports from allocation_backtest and regression keep their
+11-feature defaults, and its rows carry no candidate columns.
 """
 
 import argparse

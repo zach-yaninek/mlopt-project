@@ -1,15 +1,16 @@
 """Storm-wide joint demand scenarios from whole historical storms.
 
 Each fitting storm supplies one scenario for the query roster. A query county
-takes the fraction out of its nearest county in that storm, measured in
-forecast features standardized on the fitting rows, times its own customers
-served. Every county in a scenario therefore comes from the same historical
-storm, so the dependence between counties is the dependence history produced
-rather than an assumption. Storms whose matched counties are nearer on average
-get more probability: a Gaussian kernel in the mean matched distance, with a
-bandwidth that is a multiple of the median distance. Without a bandwidth every
-kept storm gets equal probability. Keeping many storms with graded weights
-gives tail measures such as CVaR enough resolution to tell levels apart.
+takes the fraction out of its nearest county in that storm, measured in the
+neighbor models' features standardized on the fitting rows, times its own
+customers served. Every county in a scenario therefore comes from the same
+historical storm, so the dependence between counties is the dependence history
+produced rather than an assumption. Storms whose matched counties are nearer on
+average get more probability: a Gaussian kernel in the mean matched distance,
+with a bandwidth that is a multiple of the median distance. Without a bandwidth
+every kept storm gets equal probability. Keeping many storms with graded
+weights gives tail measures such as CVaR enough resolution to tell levels
+apart.
 """
 
 from dataclasses import dataclass
@@ -57,7 +58,8 @@ def storm_scenarios(fit_storms, fit_x, fit_fraction, query_x, query_customers, s
     """Return joint scenarios for one query roster from whole fitting storms.
 
     ``fit_storms`` names each fitting row's storm, ``fit_x`` and ``query_x``
-    hold forecast features, and ``fit_fraction`` holds fractions of customers
+    hold the neighbor models' features (in the rolling evaluation, the forecast
+    design's neighbor columns), and ``fit_fraction`` holds fractions of customers
     out. ``storms`` keeps the storms with the smallest mean matched distance;
     None keeps every storm. ``bandwidth`` weights the kept storms by
     exp(-(d / (bandwidth * median d))**2 / 2) for mean matched distance d;
