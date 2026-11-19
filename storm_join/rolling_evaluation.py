@@ -61,6 +61,15 @@ paired across policies.
 # design under 'design' and its provenance, and never reads results/candidates. --original runs the pre-adoption
 # 11-feature design (the pre-registered evaluation's no-candidate baseline) and keeps that run's format; it writes
 # outside storm_join/results or into results/candidates/baseline, never into a folder of the adopted outputs.
+#
+# Fleet-sizing variants (fleet_sizing_plan.md) change how the forecast-scaled fleets are sized and nothing else.
+# --fleet-forecast adopted sizes them from Season.point_fraction, the adopted design's Ridge behind the ridge plan
+# (candidate_fraction in rolling_forecasts.csv), instead of the base Ridge, and --fleet-scale multiplies every such
+# fleet; the fixed-fleet settings are unchanged, and hyperparameters are chosen under the variant's own primary
+# fleets. A variant runs on the adopted design only (--original and --candidate refuse it), writes inside
+# results/fleet_sizing or outside storm_join/results, and records a 'fleet_sizing' block in its summary; the main
+# pipeline never reads it, and no default run writes into results/fleet_sizing. The defaults (the base Ridge at scale
+# 1) leave every output unchanged. `python -m storm_join.fleet_sizing` runs the plan's variants and compares them.
 
 import argparse
 import csv
@@ -116,6 +125,12 @@ REFERENCE_CREWS_FILE = "rolling_reference_crews.csv"
 REFERENCE_CREW_KEYS = ("setting", "season", "storm_id", "fips_code")
 BASELINE_FILES = ("rolling_storms.csv", "rolling_counties.csv", REFERENCE_CREWS_FILE)
 BASELINE_TOLERANCE = 1e-9
+# The forecasts a fleet can be sized from: the 11-feature base Ridge (the problem definition) or the adopted design's
+# Ridge behind the ridge plan, in a fleet-sizing variant of fleet_sizing_plan.md.
+BASE_FLEETS, ADOPTED_FLEETS = "base", "adopted"
+FLEET_FORECASTS = (BASE_FLEETS, ADOPTED_FLEETS)
+FLEET_SIZING_PLAN = "storm_join/fleet_sizing_plan.md"
+FLEET_SIZING_PLAN_FILE = Path(__file__).resolve().parent / "fleet_sizing_plan.md"
 
 
 @dataclass(frozen=True)
@@ -135,6 +150,53 @@ class Setting:
 
 
 PRIMARY = Setting("primary", 0.25, None, 4.0, 1.0, 1000.0)
+
+
+@dataclass(frozen=True)
+class Fleets:
+    """How the forecast-scaled fleets are sized: ``scale`` times the setting's fraction of a forecast of the storm's
+    total demand, the 11-feature base Ridge ('base') or the adopted design's Ridge behind the ridge plan ('adopted').
+    Anything but the base Ridge at scale 1 is a fleet-sizing variant."""
+
+    forecast: str = BASE_FLEETS
+    scale: float = 1.0
+
+    def __post_init__(self):
+        if self.forecast not in FLEET_FORECASTS:
+            raise ValueError(f"Unknown fleet forecast {self.forecast!r}; choose from {list(FLEET_FORECASTS)}")
+        if not np.isfinite(self.scale) or self.scale <= 0:
+            raise ValueError(f"The fleet scale must be positive and finite, not {self.scale!r}")
+
+    @property
+    def variant(self):
+        return self.forecast != BASE_FLEETS or self.scale != 1.0
+
+
+def requested_fleets(fleet_forecast=BASE_FLEETS, fleet_scale=1.0, candidate=None, design=None):
+    """The fleet sizing a run asks for. A variant is evaluated against the adopted design only, so it is refused
+    with a candidate or the original design."""
+    fleets = Fleets(fleet_forecast, float(fleet_scale))
+    if fleets.variant and (regression.candidate_entry(candidate) is not None
+                           or regression.resolve_design(design) != regression.ADOPTED):
+        raise SystemExit("A fleet-sizing variant (--fleet-forecast adopted or a --fleet-scale other than 1) is "
+                         "evaluated against the adopted design only; drop --original and --candidate")
+    return fleets
+
+
+def fleet_sizing_record(fleets):
+    """The 'fleet_sizing' block of a variant run's summary."""
+    forecast = ("the adopted design's Ridge behind the ridge plan with selections[*]['ridge_candidate'] "
+                "(candidate_fraction in rolling_forecasts.csv)" if fleets.forecast == ADOPTED_FLEETS else
+                "the 11-feature base Ridge with selections[*]['ridge'] (current_fraction in rolling_forecasts.csv)")
+    return {
+        "forecast": fleets.forecast, "scale": fleets.scale,
+        "fleets": f"each forecast-scaled fleet is fleet_fraction x scale x the summed forecast of the storm's roster "
+                  f"in crews, from {forecast}, checked in every season; the fixed-fleet settings are unchanged, and "
+                  "hyperparameters are chosen under the variant's own primary fleets",
+        "plan": FLEET_SIZING_PLAN, "plan_sha256": regression.sha256(FLEET_SIZING_PLAN_FILE),
+        "note": "a fleet-sizing variant of the rolling evaluation; the main pipeline never reads this run, and its P "
+                "values cannot be compared with the main run's, since the fleets define the decision problem",
+    }
 
 
 def all_settings():
@@ -164,10 +226,11 @@ class DesignArrays:
 class Block:
     """Fitting rows and the full query rosters they forecast.
 
-    ``fit_x`` and ``query_x`` are the 11-column base design, which sizes every fleet. ``linear`` feeds the
-    ridge and quantile forecasts, ``neighbor`` the neighbor weights and joint scenarios, and ``point`` the model
-    behind the ridge slot. ``entry`` is the registry entry whose extras they append: a candidate's, the adopted
-    candidate's in a main run, or None for the original design, where all three are the base design.
+    ``fit_x`` and ``query_x`` are the 11-column base design, which sizes every fleet outside a fleet-sizing
+    variant. ``linear`` feeds the ridge and quantile forecasts, ``neighbor`` the neighbor weights and joint
+    scenarios, and ``point`` the model behind the ridge slot. ``entry`` is the registry entry whose extras they
+    append: a candidate's, the adopted candidate's in a main run, or None for the original design, where all three
+    are the base design.
     """
 
     rosters: dict
@@ -266,13 +329,17 @@ def mean_scored_loss(results, name):
 class Season:
     """Fitted models and cached forecasts for one fitting block.
 
-    ``budget_fraction`` is the base 11-feature Ridge with choices['ridge']; it sizes every fleet. The ridge
-    plan stocks ``point_fraction``: the same forecast in the original design, the Ridge on the linear design with
-    choices['ridge_candidate'] (C1-C3 and the adopted C3), or the log1p Ridge (C4-C5).
+    ``budget_fraction`` is the base 11-feature Ridge with choices['ridge']; it sizes every fleet, except in a
+    fleet-sizing variant (``fleets``, adopted design only), whose forecast-scaled fleets come from ``sizing_fraction``
+    times its scale. The ridge plan stocks ``point_fraction``: the same forecast in the original design, the Ridge on
+    the linear design with choices['ridge_candidate'] (C1-C3 and the adopted C3), or the log1p Ridge (C4-C5).
     """
 
-    def __init__(self, block, validation_rows=None, choices=None):
+    def __init__(self, block, validation_rows=None, choices=None, fleets=Fleets()):
+        if fleets.variant and block.entry is not regression.CANDIDATES[regression.ADOPTED_CANDIDATE]:
+            raise ValueError("Fleet-sizing variants run on the adopted design only")
         self.block = block
+        self.fleets = fleets
         self.choices = dict(choices or {})
         self.views = feature_views(block.neighbor.fit_x, block.neighbor.query_x)
         self._weights, self._scenarios, self._quantiles = {}, {}, {}
@@ -291,17 +358,47 @@ class Season:
 
     @property
     def ridge_fraction(self):
-        """The base Ridge forecast that sizes the fleets (the ridge plan's forecast in the original design)."""
+        """The base Ridge forecast that sizes the fleets outside a fleet-sizing variant (the ridge plan's forecast in
+        the original design)."""
         return self.budget_fraction
 
+    @property
+    def sizing_fraction(self):
+        """The forecast behind the forecast-scaled fleets: the base Ridge, or the adopted design's Ridge behind the
+        ridge plan in a variant with fleets from it."""
+        return self.point_fraction if self.fleets.forecast == ADOPTED_FLEETS else self.budget_fraction
+
     def check_base_budgets(self):
-        """Fleets must come from the 11-feature base Ridge with choices['ridge'], whatever the design."""
+        """Fleets must come from the 11-feature base Ridge with choices['ridge'], whatever the design.
+
+        A fleet-sizing variant's fleets come instead from its forecast times its scale: point_fraction, the adopted
+        design's Ridge with choices['ridge_candidate'], or the base Ridge. That forecast is refitted here, and every
+        forecast-scaled fleet is recomputed from it, storm by storm.
+        """
         block = self.block
-        expected, _ = ridge_fraction_forecast(block.base.fit_x, block.fit_fraction, block.fit_prior, None,
-                                              block.base.query_x, self.choices["ridge"])
-        if (block.fit_x.shape[1] != len(FEATURE_NAMES) or block.base.fit_x is not block.fit_x
-                or not np.array_equal(expected, self.budget_fraction)):
-            raise AssertionError("Fleets must come from the 11-feature base Ridge")
+        if self.fleets.forecast == BASE_FLEETS:
+            expected, _ = ridge_fraction_forecast(block.base.fit_x, block.fit_fraction, block.fit_prior, None,
+                                                  block.base.query_x, self.choices["ridge"])
+            if (block.fit_x.shape[1] != len(FEATURE_NAMES) or block.base.fit_x is not block.fit_x
+                    or not np.array_equal(expected, self.budget_fraction)):
+                raise AssertionError("Fleets must come from the 11-feature base Ridge")
+        else:
+            expected, _ = ridge_fraction_forecast(block.linear.fit_x, block.fit_fraction, block.fit_prior, None,
+                                                  block.linear.query_x, self.choices["ridge_candidate"],
+                                                  design=block.linear.design)
+            if (block.entry is not regression.CANDIDATES[regression.ADOPTED_CANDIDATE]
+                    or not np.array_equal(expected, self.point_fraction)):
+                raise AssertionError("Fleets from the adopted forecast must come from the adopted design's Ridge")
+        if not self.fleets.variant:
+            return
+        customers_out = expected * block.customers
+        for setting in all_settings():
+            if setting.fixed_fleet is None:
+                fleets = [setting.fleet_fraction * self.fleets.scale * customers_out[rows].sum()
+                          / setting.customers_per_crew for rows in storm_slices(block.sizes)]
+                if not np.allclose(self.budgets(setting), fleets, rtol=1e-12, atol=0):
+                    raise AssertionError(f"The {setting.name} fleets must be fleet_fraction x {self.fleets.scale} x "
+                                         "the variant's forecast")
 
     def weights(self, name, parameters):
         key = (name, json.dumps(parameters, sort_keys=True))
@@ -332,9 +429,10 @@ class Season:
         return self.weights("rf", self.choices["rf"]) @ self.block.fit_fraction
 
     def budgets(self, setting):
+        """Each storm's fleet. Multiplying by a scale of 1 is exact, so a default run's fleets are the base rule's."""
         if setting.fixed_fleet is not None:
             return np.full(len(self.block.sizes), setting.fixed_fleet)
-        forecast = self.budget_fraction * self.block.customers / setting.customers_per_crew
+        forecast = self.sizing_fraction * self.block.customers / setting.customers_per_crew * self.fleets.scale
         return fleet_budgets(forecast, self.block.sizes, setting.fleet_fraction)
 
     def scaled_customers(self, setting):
@@ -440,13 +538,14 @@ def robust_worst_case(crews, nominal, deviation, gamma, shortage, idle):
     return value
 
 
-def select(selection_block, validation_rows):
+def select(selection_block, validation_rows, fleets=Fleets()):
     """Choose every hyperparameter on the validation season under the primary setting.
 
-    Fleets come from the base Ridge; a candidate's or the adopted design's Ridge alpha, neighbor grids, bandwidth,
-    gamma and quantile alpha are chosen on its own designs, whose validation rows take the fitting rows' fills.
+    Fleets come from the base Ridge, or from a fleet-sizing variant's own rule (``fleets``); a candidate's or the
+    adopted design's Ridge alpha, neighbor grids, bandwidth, gamma and quantile alpha are chosen on its own designs,
+    whose validation rows take the fitting rows' fills.
     """
-    season = Season(selection_block, validation_rows)
+    season = Season(selection_block, validation_rows, fleets=fleets)
     if selection_block.entry is not None:
         season.check_base_budgets()
         for role, report in selection_block.fills.items():
@@ -588,7 +687,7 @@ def check_against_baseline(storm_rows, county_rows, reference_rows, baseline_dir
 
 
 def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candidate=None, features_path=None,
-        baseline_dir=None, design=None):
+        baseline_dir=None, design=None, fleet_forecast=BASE_FLEETS, fleet_scale=1.0):
     """Score every policy and setting on each test season after fitting on all earlier seasons.
 
     ``setting_names`` restricts the run to the named settings, such as ["primary"] for a sensitivity check. By
@@ -597,11 +696,15 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     runs the pre-adoption 11-feature design. ``candidate`` (C1-C5) runs a pre-registered forecast candidate,
     relative to the original design. With ``baseline_dir``, a candidate run first checks that its fleets and
     reference plans equal that no-candidate run's and writes nothing otherwise. A candidate run, and a no-candidate
-    run under results/candidates, records its provenance. Fleets always come from the 11-feature base Ridge.
+    run under results/candidates, records its provenance. Fleets come from the 11-feature base Ridge unless
+    ``fleet_forecast`` ('adopted': the adopted design's Ridge behind the ridge plan) or ``fleet_scale`` (a positive
+    multiplier) asks for a fleet-sizing variant, which runs on the adopted design only, writes inside
+    results/fleet_sizing or outside storm_join/results, and records a 'fleet_sizing' block.
     """
     started = time.time()
     candidate = regression.candidate_entry(candidate)
-    regression.guard_output_dir(output_dir, candidate, design)
+    fleets = requested_fleets(fleet_forecast, fleet_scale, candidate, design)
+    regression.guard_output_dir(output_dir, candidate, design, fleet_variant=fleets.variant)
     forecast = regression.forecast_entry(candidate, design)
     read_path = regression.candidate_features_path(forecast, features_path)
     rows = regression.read_table(input_path, read_path)
@@ -629,11 +732,11 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
             continue
         selection_block = Block.build(selection_fit, group_rosters(rows, [season_year - 1]), validation_rows,
                                       forecast)
-        choices = select(selection_block, validation_rows)
+        choices = select(selection_block, validation_rows, fleets)
         selections[season_year] = choices
         block = Block.build(final_fit, test_rosters,
                             [row for row in scored if int(row["season"]) == season_year], forecast)
-        season = Season(block, choices=choices)
+        season = Season(block, choices=choices, fleets=fleets)
         if forecast is not None:
             season.check_base_budgets()
             fills[season_year] = {"selection": selection_block.fills, "test": block.fills}
@@ -695,14 +798,24 @@ def run(input_path, output_dir, seasons=TEST_SEASONS, setting_names=None, candid
     if forecast is None and regression.records_baseline_provenance(output_dir):
         summary["provenance"] = regression.run_provenance(input_path, None, features_path)
     if candidate is None and forecast is not None:
+        rolling_fleets = ("11-feature base Ridge with selections[*]['ridge'], checked in every season; "
+                          "selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge "
+                          "plan; rolling_forecasts.csv holds both as current_fraction and candidate_fraction")
+        overrides = {}
+        if fleets.variant:
+            # The adopted design's record says every fleet comes from the base Ridge; a variant's do not.
+            rolling_fleets = ("sized as 'fleet_sizing' records, checked in every season; rolling_forecasts.csv holds "
+                              "the 11-feature base Ridge (selections[*]['ridge']) as current_fraction and the adopted "
+                              "linear design's Ridge (selections[*]['ridge_candidate']) as candidate_fraction")
+            overrides["fleets"] = ("this run is a fleet-sizing variant (see 'fleet_sizing'); the main pipeline's "
+                                   "fleets stay on the 11-feature base Ridge, the problem definition")
         summary["design"] = regression.adopted_design_record(
             feature_names={"base": list(FEATURE_NAMES), "linear": [*FEATURE_NAMES, *forecast.linear],
                            "neighbor": [*FEATURE_NAMES, *forecast.neighbor]},
-            rolling_fleets="11-feature base Ridge with selections[*]['ridge'], checked in every season; "
-                           "selections[*]['ridge_candidate'] is the adopted linear design's Ridge behind the ridge "
-                           "plan; rolling_forecasts.csv holds both as current_fraction and candidate_fraction",
-            fills={str(year): value for year, value in fills.items()})
+            rolling_fleets=rolling_fleets, fills={str(year): value for year, value in fills.items()}, **overrides)
         summary["provenance"] = regression.run_provenance(input_path, forecast, features_path)
+    if fleets.variant:
+        summary["fleet_sizing"] = fleet_sizing_record(fleets)
     if candidate is not None:
         summary["candidate"] = {
             **candidate.describe(),
@@ -853,6 +966,17 @@ def integer_summary(rows):
     }
 
 
+def positive_scale(text):
+    """A --fleet-scale value: a positive, finite number."""
+    try:
+        value = float(text)
+    except ValueError:
+        value = np.nan
+    if not np.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError(f"the fleet scale must be a positive number, not {text!r}")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--input", type=Path, default=RESULTS / "county_storm.csv")
@@ -862,18 +986,28 @@ def main():
     regression.add_design_arguments(parser)
     parser.add_argument("--baseline-dir", type=Path, default=regression.BASELINE_RESULTS,
                         help="the no-candidate run whose fleets and reference plans a candidate run must match")
+    parser.add_argument("--fleet-forecast", choices=FLEET_FORECASTS, default=BASE_FLEETS,
+                        help="forecast behind the forecast-scaled fleets: the 11-feature base Ridge (default) or, for "
+                             "a fleet-sizing variant of fleet_sizing_plan.md, the adopted design's Ridge behind the "
+                             "ridge plan")
+    parser.add_argument("--fleet-scale", type=positive_scale, default=1.0,
+                        help="multiplier of every forecast-scaled fleet (default 1); anything else is a fleet-sizing "
+                             "variant, which needs an --output-dir inside storm_join/results/fleet_sizing or outside "
+                             "storm_join/results")
     args = parser.parse_args()
     design = regression.requested_design(args)
+    fleets = requested_fleets(args.fleet_forecast, args.fleet_scale, args.candidate, design)
     output_dir = args.output_dir or (RESULTS if args.candidate is None
                                      else regression.candidate_output_dir(args.candidate))
-    regression.guard_output_dir(output_dir, args.candidate, design)
+    regression.guard_output_dir(output_dir, args.candidate, design, fleet_variant=fleets.variant)
     if args.candidate is not None and missing_baseline_files(args.baseline_dir):
         raise SystemExit(f"Run the no-candidate baseline into {args.baseline_dir} first (it lacks "
                          f"{', '.join(missing_baseline_files(args.baseline_dir))}); every candidate run checks its "
                          "fleets and reference plans against it")
     summary = run(args.input, output_dir, setting_names=args.settings.split(",") if args.settings else None,
                   candidate=args.candidate, features_path=args.features,
-                  baseline_dir=args.baseline_dir if args.candidate is not None else None, design=design)
+                  baseline_dir=args.baseline_dir if args.candidate is not None else None, design=design,
+                  fleet_forecast=fleets.forecast, fleet_scale=fleets.scale)
     primary = summary["settings_results"]["primary"]
     print(f"Primary setting, {primary['test_storms']} test storms: P [95% interval]")
     for name, values in primary["policies"].items():
