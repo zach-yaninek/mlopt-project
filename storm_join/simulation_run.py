@@ -1169,50 +1169,106 @@ def run_job(job):
         return {**job, "status": "failed", "error": message, "seconds": time.perf_counter() - began}
 
 
+def _dispatch_child(worker, job, results):
+    results.put((job["cell"], job["replication"], worker(job)))
+
+
 def dispatch(jobs, workers, slowest, started=None, limit_seconds=CHUNK_MINUTES * 60, worker=run_job):
-    """Run jobs on a spawn pool, one process per replication, dispatching a new job only while the chunk's elapsed
-    time (since ``started``) plus the slowest replication time (seen so far, or the given estimate) stays within the
-    limit. Returns the finished jobs' results and the jobs never dispatched."""
+    """Run jobs in spawned processes, one per replication and at most ``workers`` at a time, dispatching a new job
+    only while the chunk's elapsed time (since ``started``) plus the slowest replication time (seen so far, or the
+    given estimate) stays within the limit. A process that dies without reporting (a segfault or a kill) is recorded
+    as a failure of its own job, with its exit code. Returns the finished jobs' results and the jobs never
+    dispatched."""
+    from multiprocessing.connection import wait
+
     started = time.time() if started is None else started
-    finished, pending, running = [], list(jobs), 0
-    if not pending or time.time() - started + slowest > limit_seconds:
-        return finished, pending
-    done = queue.Queue()
+    finished, pending, running, received = [], list(jobs), {}, {}
     context = multiprocessing.get_context("spawn")
-    with context.Pool(workers, maxtasksperchild=1, initializer=initialize_worker) as pool:
-        def submit():
-            nonlocal running
+    results = context.Queue()
+
+    def fill():
+        while pending and len(running) < workers and time.time() - started + slowest <= limit_seconds:
             job = pending.pop(0)
-            submitted = time.time()
-            pool.apply_async(worker, (job,), callback=lambda result: done.put((result, time.time() - submitted)),
-                             error_callback=lambda error: done.put(({**job, "status": "failed", "error": repr(error)},
-                                                                    time.time() - submitted)))
-            running += 1
+            process = context.Process(target=_dispatch_child, args=(worker, job, results))
+            process.start()
+            running[process.sentinel] = (process, job, time.time())
 
-        def fill():
-            while pending and running < workers and time.time() - started + slowest <= limit_seconds:
-                submit()
+    def drain(timeout=0.0):
+        deadline = time.time() + timeout
+        while True:
+            try:
+                cell, replication, result = results.get(timeout=max(deadline - time.time(), 0.0)) if timeout \
+                    else results.get_nowait()
+            except queue.Empty:
+                return
+            received[(cell, replication)] = result
+            if timeout:
+                return
 
-        fill()
-        while running:
-            result, seconds = done.get()
-            running -= 1
+    fill()
+    while running:
+        ready = wait(list(running), timeout=5.0)
+        drain()
+        for sentinel in ready:
+            process, job, submitted = running.pop(sentinel)
+            process.join()
+            seconds = time.time() - submitted
+            key = (job["cell"], job["replication"])
+            waited = 0.0
+            while key not in received and process.exitcode == 0 and waited < 10.0:  # the result may trail the exit
+                drain(timeout=0.5)
+                waited += 0.5
+            result = received.pop(key, None)
+            if result is None:
+                message = f"the worker process exited with code {process.exitcode} before reporting"
+                result = {**job, "status": "failed", "error": message, "seconds": seconds}
+                try:
+                    cell = cells(job["calibration"])[job["layout"]][job["cell"]]
+                    folder = replication_folder(job["output_dir"], cell, job["replication"])
+                    folder.mkdir(parents=True, exist_ok=True)
+                    write_atomic(folder / "failure.json", json_text({**job, "error": message}))
+                except Exception:  # noqa: BLE001 - a stand-in job in a test may carry no calibration
+                    pass
             slowest = max(slowest, seconds)
             finished.append(result)
             print(f"{result['layout']} {result['cell']} {result['replication']}: {result['status']} in {seconds:.0f} s"
                   + (f"\n{result['error']}" if result["status"] != "done" else ""), flush=True)
-            fill()
-        pool.close()
-        pool.join()
+        fill()
+    results.close()
     return finished, pending
 
 
+def checkout_roots():
+    """(this checkout, the primary checkout, every checkout of the repository): this checkout differs from the
+    primary one when the harness runs from a linked git worktree, as the plan's harnesses do."""
+    def git(*args):
+        result = subprocess.run(["git", "-C", str(REPOSITORY), *args], capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    top = Path(git("rev-parse", "--show-toplevel") or REPOSITORY).resolve()
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    primary = Path(common).resolve().parent if common else top
+    listed = {Path(line.split(" ", 1)[1]).resolve() for line in git("worktree", "list", "--porcelain").splitlines()
+              if line.startswith("worktree ")}
+    return top, primary, {top, primary, *listed}
+
+
+def default_output():
+    """The primary checkout's storm_join/results/simulation: a harness running from its worktree writes, resumes and
+    merges there (pull the primary checkout to the branch tip first)."""
+    return checkout_roots()[1] / "storm_join" / "results" / "simulation"
+
+
 def guard_output(output, pilot):
-    results, simulation = RESULTS.resolve(), SIMULATION_RESULTS.resolve()
-    if within(output, results) and output != simulation:
-        raise SystemExit(f"Simulation runs write to {SIMULATION_RESULTS} or outside storm_join/results")
-    if pilot and within(output, results):
-        raise SystemExit("Pilot outputs are never results: pass an --output-dir outside storm_join/results")
+    """Results go only to the primary checkout's storm_join/results/simulation (or outside every checkout);
+    pilot outputs, which are never results, only outside every checkout."""
+    _, primary, roots = checkout_roots()
+    allowed = (primary / "storm_join" / "results" / "simulation").resolve()
+    inside = any(within(output, root) for root in roots)
+    if pilot and inside:
+        raise SystemExit("Pilot outputs are never results: pass an --output-dir outside every checkout")
+    if inside and output != allowed:
+        raise SystemExit(f"Simulation runs write to {allowed} or outside every checkout of the repository")
 
 
 def main(argv=None):
@@ -1222,7 +1278,8 @@ def main(argv=None):
     parser.add_argument("--replications", type=int, default=None,
                         help="replications 0..R-1 of every chosen cell (default: each cell's planned count)")
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--output-dir", type=Path, default=SIMULATION_RESULTS)
+    parser.add_argument("--output-dir", type=Path, default=None,
+                        help="default: the primary checkout's storm_join/results/simulation (required for pilots)")
     parser.add_argument("--pilot", action="store_true", help="use the pilot seed root 20261120")
     parser.add_argument("--resume", action="store_true",
                         help="skip replications already finished under this configuration hash")
@@ -1244,11 +1301,15 @@ def main(argv=None):
                         help="run the patched pipeline once on the real table (primary setting) and compare P")
     args = parser.parse_args(argv)
     started = time.time()
-    output = args.output_dir.resolve()
+    if args.output_dir is None and (args.pilot or args.fidelity_check):
+        raise SystemExit("Pilots and the fidelity check need an --output-dir outside every checkout")
+    output = (args.output_dir or default_output()).resolve()
     if args.fidelity_check:
         fidelity_check(output)
         return
     guard_output(output, args.pilot)
+    if not args.pilot and not args.aggregate and args.slowest <= 0:
+        raise SystemExit("Pass --slowest: the pilot's slowest replication seconds, for the 110-minute dispatch rule")
     if args.allow_uncommitted and not args.pilot:
         raise SystemExit("--allow-uncommitted is for pilot and smoke runs only; results run from committed code")
     output.mkdir(parents=True, exist_ok=True)
@@ -1305,7 +1366,8 @@ def main(argv=None):
 
 KEY_FIELDS = ("layout", "cell", "replication", "config_hash", "pilot")
 SET_FIELDS = ("binding_storms", "sum_p_demand_above_fleet", "median_expected_demand_over_fleet", "top3_gap_share",
-              "sum_fleet", "sum_expected_demand", "sum_realized_demand")
+              "sum_fleet", "sum_expected_demand", "sum_realized_demand", "sum_effective_scenarios",
+              "min_effective_scenarios", "max_largest_scenario_probability")
 REPLICATION_FIELDS = (
     *KEY_FIELDS, "setting", "analysis_set", "policy", "storms", "sum_mean", "sum_cvar_80", "sum_cvar_90",
     "sum_cvar_95", "sum_weighted_mean", "sum_shortage", "sum_share_short", "sum_any_short", "sum_idle",
@@ -1355,6 +1417,8 @@ def set_values(storm_level, unconditional):
     expected = np.array([number(row["expected_demand"]) for row in storm_level])
     realized = np.array([number(row["realized_demand"]) for row in storm_level])
     ratios = [number(row["expected_demand_over_fleet"]) for row in storm_level]
+    scenarios = [v for v in (number(row.get("effective_scenarios")) for row in storm_level) if v is not None]
+    largest = [v for v in (number(row.get("largest_scenario_probability")) for row in storm_level) if v is not None]
     gaps = np.sort([number(a["realized_loss"]) - number(b["realized_loss"])
                     for a, b in zip(unconditional, storm_level, strict=True)])[::-1]
     return {
@@ -1364,6 +1428,11 @@ def set_values(storm_level, unconditional):
         "top3_gap_share": float(gaps[:3].sum() / gaps.sum()) if gaps.sum() > GAP_TOLERANCE else None,
         "sum_fleet": float(fleets.sum()), "sum_expected_demand": float(expected.sum()),
         "sum_realized_demand": float(realized.sum()),
+        # The pipeline's effective scenario counts for its scenario plans (the plan's disclosure of effective tail
+        # sizes); they do not vary with the policy, so the set's storm-level values give them.
+        "sum_effective_scenarios": float(sum(scenarios)) if scenarios else None,
+        "min_effective_scenarios": min(scenarios, default=None),
+        "max_largest_scenario_probability": max(largest, default=None),
     }
 
 

@@ -4,6 +4,7 @@
 import csv
 import gzip
 import json
+import os
 import shutil
 
 import numpy as np
@@ -293,6 +294,33 @@ def test_dispatch_runs_every_job_once_and_stops_by_the_time_rule():
     assert sorted(result["replication"] for result in finished) == [0, 1, 2] and remaining == []
     finished, remaining = run.dispatch(jobs, 2, run.CHUNK_MINUTES * 60 + 1.0, worker=finish_at_once)
     assert finished == [] and remaining == jobs  # the slowest replication would overrun the chunk
+
+
+def die_on_one(job):
+    """A stand-in worker whose process dies without reporting for replication 1 (as a segfault or a kill would)."""
+    if job["replication"] == 1:
+        os._exit(1)
+    return {**job, "status": "done"}
+
+
+def test_dispatch_records_a_dead_worker_as_a_failure_and_finishes():
+    jobs = [{"layout": "rolling", "cell": "X", "replication": replication} for replication in range(3)]
+    finished, remaining = run.dispatch(jobs, 2, 0.0, worker=die_on_one)
+    status = {result["replication"]: result["status"] for result in finished}
+    assert status == {0: "done", 1: "failed", 2: "done"} and remaining == []
+    assert "exited with code 1" in next(r["error"] for r in finished if r["replication"] == 1)
+
+
+def test_output_guard_and_the_slowest_estimate(tmp_path):
+    _, primary, _ = run.checkout_roots()
+    run.guard_output((primary / "storm_join" / "results" / "simulation").resolve(), pilot=False)
+    run.guard_output(tmp_path.resolve(), pilot=True)  # outside every checkout
+    for output, pilot in ((primary / "storm_join" / "results" / "simulation", True), (primary / "notebooks", False),
+                          (primary / "storm_join" / "sim", True)):
+        with pytest.raises(SystemExit):
+            run.guard_output(output.resolve(), pilot)
+    with pytest.raises(SystemExit):  # a real chunk needs the pilot's slowest replication time
+        run.main(["--layout", "fixed", "--cells", "B0", "--replications", "1"])
 
 
 def test_main_plans_a_chunk_and_refuses_existing_outputs(tmp_path, monkeypatch):
