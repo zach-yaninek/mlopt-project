@@ -60,7 +60,7 @@ import subprocess
 import time
 import traceback
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -1156,7 +1156,10 @@ def run_job(job):
     try:
         source = load_source()
         check_source(source, json.loads(Path(job["calibration"]).read_text()))
-        run_replication(cell, job["replication"], job["root"], job["output_dir"], job["config_hash"], source)
+        draws = replace(DRAWS, s_ref_small=job.get("s_ref_small", DRAWS.s_ref_small),
+                        s_ref_large=job.get("s_ref_large", DRAWS.s_ref_large))
+        run_replication(cell, job["replication"], job["root"], job["output_dir"], job["config_hash"], source,
+                        draws=draws)
         return {**job, "status": "done", "seconds": time.perf_counter() - began}
     except (Exception, SystemExit) as error:  # noqa: BLE001 - the parent records every failure and carries on
         folder = replication_folder(job["output_dir"], cell, job["replication"])
@@ -1228,6 +1231,10 @@ def main(argv=None):
     parser.add_argument("--allow-uncommitted", action="store_true",
                         help="let a new block record an uncommitted checkout (smoke runs and development only)")
     parser.add_argument("--calibration", type=Path, default=CALIBRATION)
+    parser.add_argument("--s-ref-small", type=int, default=DRAWS.s_ref_small,
+                        help="CV*'s planning draws for rosters of at most 40 counties (fixed by the pilot's SAA check)")
+    parser.add_argument("--s-ref-large", type=int, default=DRAWS.s_ref_large,
+                        help="CV*'s planning draws for rosters above 40 counties (fixed by the pilot's SAA check)")
     parser.add_argument("--aggregate", action="store_true", help="only rebuild the aggregates from finished runs")
     parser.add_argument("--fidelity-check", action="store_true",
                         help="run the patched pipeline once on the real table (primary setting) and compare P")
@@ -1238,6 +1245,8 @@ def main(argv=None):
         fidelity_check(output)
         return
     guard_output(output, args.pilot)
+    if args.allow_uncommitted and not args.pilot:
+        raise SystemExit("--allow-uncommitted is for pilot and smoke runs only; results run from committed code")
     output.mkdir(parents=True, exist_ok=True)
     if args.aggregate:
         aggregate(output)
@@ -1252,8 +1261,9 @@ def main(argv=None):
     replications = {cell.name: args.replications or cell.replications for cell in chosen}
     root = sm.PILOT_SEED if args.pilot else sm.ROOT_SEED
     check_source(load_source(), json.loads(calibration.read_text()))
-    block = settle_block(output, harness_block(args.layout, chosen, replications, root, args.pilot, calibration),
-                         args.allow_uncommitted)
+    draws = replace(DRAWS, s_ref_small=args.s_ref_small, s_ref_large=args.s_ref_large)
+    block = settle_block(output, harness_block(args.layout, chosen, replications, root, args.pilot, calibration,
+                                               draws), args.allow_uncommitted)
     config_hash = configuration_hash(block, calibration)
     committed = committed_hashes(output)
     status = {(cell.name, r): replication_status(output, cell, r, config_hash, committed)
@@ -1266,7 +1276,8 @@ def main(argv=None):
         print(f"{args.layout} {name} {replication}: stored under another configuration hash; not overwritten",
               flush=True)
     jobs = [{"layout": args.layout, "cell": name, "replication": replication, "root": root,
-             "output_dir": str(output), "config_hash": config_hash, "calibration": str(calibration)}
+             "output_dir": str(output), "config_hash": config_hash, "calibration": str(calibration),
+             "s_ref_small": draws.s_ref_small, "s_ref_large": draws.s_ref_large}
             for (name, replication), value in status.items() if value == "pending"]
     print(f"{block['harness']}: hash {config_hash[:12]}, {len(jobs)} replications to run, "
           f"{sum(value == 'done' for value in status.values())} done, {len(mismatches)} mismatched", flush=True)
