@@ -1,14 +1,78 @@
 """The simulation study's run harness (storm_join/simulation_plan.md, "Implementation plan", item 6).
 
-This first part holds the runtime patches, applied inside each simulation worker and nowhere else: the vectorized
-expected-loss dispatch, reduced neighbor, scenario and robust grids, 200 bootstrap draws, and the frontier and
-whole-crew analyses stubbed out. None of them changes fleets, realized demand or the Ridge forecasts, and no existing
-module changes behavior outside the context manager.
+A replication of a cell simulates one table on the real rosters (simulation_mechanism), runs the existing pipeline on
+it unchanged except for its runtime, and scores every captured plan against its storm's true conditional law
+(simulation_references). The module holds:
+
+- ``apply_patches``: the runtime patches, applied inside each simulation worker and nowhere else: the vectorized
+  expected-loss dispatch, reduced neighbor, scenario and robust grids, 200 bootstrap draws, and the frontier and
+  whole-crew analyses stubbed out. None of them changes fleets, realized demand or the Ridge forecasts, and no
+  existing module changes behavior outside the context manager.
+- ``capture``: a wrapper on rolling_evaluation.storm_losses that records (setting, block, fleets, plans) whenever the
+  plans hold every pipeline policy, that is once per test season and setting; ``select``'s calls carry only
+  {"plan": ...} and are skipped.
+- ``Cell`` and ``CELLS``, the plan's cells, built from calibration.json.
+- ``run_replication``: the layout (stream 0, with N-'s halving sub-stream or N+'s twins), the labels (stream 1), the
+  simulated table, features file and truth sidecar, the patched pipeline, then for every scored test storm EL* and
+  CV* (streams 2 and 3) and the population scores of every plan on shared scoring draws (stream 4), all keyed by the
+  storm's real roster and copy and drawn once per storm for every setting. It writes storms.csv.gz, replication.json,
+  training.csv.gz and runtime.json into runs/<layout>/<cell>/<replication>/; only runtime.json holds wall-clock
+  values, and the simulated table and the raw rolling outputs are kept for replication 0 only.
+- ``extra_arms``: the hook for the generator arms (G0 on Day 3, the Gen-DFL arms on Day 4); it runs none yet.
+- ``main``: one chunk of a harness, with its block in config.json, the configuration hash, resumption and the
+  110-minute dispatch rule; ``aggregate`` rebuilds the committed aggregates; ``fidelity_check`` runs the patched
+  pipeline once on the real table against the saved main run.
+
+A harness's configuration hash is the SHA-256 of its config.json block (canonical JSON: sorted keys, no spaces), a
+newline, and the bytes of calibration.json, so adding another harness's block leaves it unchanged. The block is
+written before the harness's first chunk and records the commit it runs; each chunk runs from a git worktree checked
+out at that commit (``git worktree add <folder> <commit>``) and refuses to start when any storm_join/*.py file there
+differs from it.
+
+usage:
+  python -m storm_join.simulation_run --layout rolling [--cells B0,F-,...|all] [--replications R] [--workers 4]
+         [--output-dir DIR] [--pilot] [--resume] [--slowest SECONDS] [--allow-uncommitted]
+  python -m storm_join.simulation_run --aggregate [--output-dir DIR]
+  python -m storm_join.simulation_run --fidelity-check --output-dir DIR
+
+The default output directory is storm_join/results/simulation; any other must lie outside storm_join/results, and a
+pilot (--pilot, seed root 20261120) never writes inside storm_join/results. Without --resume a chunk refuses to start
+when any of its replications already has outputs; with it, replications whose outputs (or committed aggregate rows)
+carry the same configuration hash are skipped and a different hash is reported, never overwritten. Every chunk
+stops dispatching once the elapsed time plus the slowest replication time (seen so far, or --slowest) exceeds 110
+minutes, and rebuilds the aggregates when its workers finish.
 """
 
+import argparse
 import contextlib
+import csv
+import gzip
+import hashlib
+import io
+import json
+import math
+import multiprocessing
+import os
+import platform
+import queue
+import shutil
+import subprocess
+import time
+import traceback
+import warnings
+from dataclasses import dataclass
+from functools import cache
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
-from . import rolling_evaluation
+import numpy as np
+
+from . import regression, rolling_evaluation, simulation_mechanism as sm, simulation_references as sr
+from .baselines import storm_slices
+from .candidate_report import multiplicities
+from .regression import CANDIDATE_FEATURES, RESULTS
+from .risk_allocation import cvar
+from .simulation_calibrate import SIMULATION_RESULTS, within
 from .simulation_dispatch import fast_expected_loss_dispatch
 
 REDUCED_GRIDS = {
@@ -21,6 +85,44 @@ REDUCED_BANDWIDTHS = (None, 1.0)
 REDUCED_GAMMAS = (1, 4)
 REDUCED_BOOTSTRAP = 200
 
+PACKAGE = Path(__file__).resolve().parent
+REPOSITORY = PACKAGE.parent
+PLAN = PACKAGE / "simulation_plan.md"
+CALIBRATION = SIMULATION_RESULTS / "calibration.json"
+CONFIG = "config.json"
+REAL_SUMMARY = RESULTS / "rolling_summary.json"
+LAYOUTS = ("rolling", "fixed")
+ROLLING_SEASONS = sm.TEST_SEASONS
+FIXED_SEASONS = (sm.FIXED_TEST,)
+SHIFT_SEASONS = tuple(range(2021, 2026))
+CELL_ORDER = {"rolling": ("B0", "F-", "F+", "T0", "TC", "TS", "R-", "R+", "N-", "N+", "S"),
+              "fixed": ("B0", "TC", "F+", "I0")}
+B0_FLEETS = ("primary", "fleet_10pct", "fleet_50pct", "fleet_100pct")
+CELL_FLEETS = ("primary", "fleet_100pct")
+FIXED_FLEETS = ("primary", "fleet_50pct", "fleet_100pct")
+MAIN, SEASONS_2021_2025, N_MINUS_KEPT = "main", "seasons_2021_2025", "n_minus_kept"
+ANALYSIS_SETS = (MAIN, SEASONS_2021_2025, N_MINUS_KEPT)
+REFERENCES = ("EL*", "CV*")
+ORACLE = "oracle"
+STORM_TAIL_LEVELS = (0.8, 0.9)
+REALIZED_TAIL_LEVELS = (rolling_evaluation.TAIL_LEVEL, 0.9)
+GAP_TOLERANCE = 1e-9
+INFERENCE_DRAWS = 2000  # the real run's storm-bootstrap draws
+PSEUDO_REALIZATIONS = 200
+INFERENCE_PAIR = ("quantile", "storm_scenarios")
+S_GEN = 500  # generator draws per query roster (recorded in the configuration block; used from Day 3)
+ARMS = {"rolling": (), "fixed": ()}  # extra arms per layout: G0 joins on Day 3, the Gen-DFL arms on Day 4
+CHUNK_MINUTES = 110
+REALIZED_TOLERANCE = 1e-9
+KEEP_MARGIN = 8
+THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
+                    "NUMEXPR_NUM_THREADS")
+PACKAGES = ("numpy", "scipy", "scikit-learn", "torch")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Runtime patches and the capture
+# ---------------------------------------------------------------------------------------------------------------
 
 @contextlib.contextmanager
 def apply_patches():
@@ -53,3 +155,1297 @@ def apply_patches():
             setattr(module, name, value)
         for name, grid in grids.items():
             rolling_evaluation.GRIDS[name] = grid
+
+
+@contextlib.contextmanager
+def patched(module, name, value):
+    """Set one module attribute for the duration of the block."""
+    saved = getattr(module, name)
+    setattr(module, name, value)
+    try:
+        yield
+    finally:
+        setattr(module, name, saved)
+
+
+@dataclass
+class Capture:
+    """One test season block under one setting, as rolling_evaluation.run scored it."""
+
+    setting: rolling_evaluation.Setting
+    block: rolling_evaluation.Block
+    budgets: np.ndarray
+    plans: dict
+    results: list  # storm_losses' own rows, one per storm in block order
+
+
+@contextlib.contextmanager
+def capture():
+    """Record (setting, block, fleets, plans) of every storm_losses call whose plans hold every pipeline policy.
+
+    ``run`` makes one such call per test season and setting; ``select`` scores one candidate plan at a time
+    ({"plan": ...}) and is skipped. The original function is restored on exit.
+    """
+    original = rolling_evaluation.storm_losses
+    captured = []
+
+    def recording(block, setting, budgets, plans):
+        results = original(block, setting, budgets, plans)
+        if all(name in plans for name in rolling_evaluation.POLICIES):
+            captured.append(Capture(setting, block, np.array(budgets, dtype=float),
+                                    {name: np.array(plan, dtype=float) for name, plan in plans.items()}, results))
+        return results
+
+    rolling_evaluation.storm_losses = recording
+    try:
+        yield captured
+    finally:
+        rolling_evaluation.storm_losses = original
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Cells
+# ---------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Cell:
+    """One cell of the design: its layout, mechanism, fleets (pipeline setting names) and replication count.
+
+    ``mechanism`` draws every storm outside ``shift_seasons``, whose storms ``shifted`` draws (cell S). ``halving``
+    keeps half of each season's storms (N-) and ``twins`` adds a twin per storm (N+).
+    """
+
+    name: str
+    layout: str
+    mechanism: object
+    fleets: tuple
+    replications: int
+    halving: bool = False
+    twins: bool = False
+    shifted: object = None
+    shift_seasons: tuple = ()
+
+    def __post_init__(self):
+        if self.layout not in LAYOUTS:
+            raise ValueError(f"Unknown layout {self.layout!r}")
+        names = [setting.name for setting in rolling_evaluation.all_settings()]
+        if any(name not in names for name in self.fleets):
+            raise ValueError(f"Unknown pipeline settings {self.fleets}")
+
+    def mechanism_of(self, season):
+        return self.shifted if self.shifted is not None and season in self.shift_seasons else self.mechanism
+
+    def to_dict(self):
+        return {"name": self.name, "layout": self.layout, "fleets": list(self.fleets),
+                "replications": self.replications,
+                "family": "in_family" if isinstance(self.mechanism, sm.InFamily) else "declared",
+                "mechanism": self.mechanism.to_dict(), "halving": self.halving, "twins": self.twins,
+                "shifted": None if self.shifted is None else self.shifted.to_dict(),
+                "shift_seasons": list(self.shift_seasons)}
+
+
+def build_cells(calibration):
+    """The plan's cells from calibration.json, by layout, in the plan's order.
+
+    Rolling: B0 (30 replications, 10/25/50/100% fleets); F-, F+, T0, TC, TS, R-, R+ (when rho_levels says it runs),
+    N-, N+ and S (20 each, 25% and 100%). Fixed: B0 (30) and TC, F+ and I0 (20 each), at 25/50/100%. N- and N+ use B0's
+    mechanism with halving or twins; S uses B0's before 2021 and S_shifted in 2021-2025; I0 the in-family law.
+    """
+    mechanisms = calibration["cells"]
+
+    def declared(name):
+        return sm.Mechanism.from_dict(mechanisms[name])
+
+    base = declared("B0")
+    rolling = [Cell("B0", "rolling", base, B0_FLEETS, 30)]
+    rolling += [Cell(name, "rolling", declared(name), CELL_FLEETS, 20) for name in ("F-", "F+", "T0", "TC", "TS", "R-")]
+    if calibration["rho_levels"]["r_plus_runs"]:
+        rolling.append(Cell("R+", "rolling", declared("R+"), CELL_FLEETS, 20))
+    rolling += [Cell("N-", "rolling", base, CELL_FLEETS, 20, halving=True),
+                Cell("N+", "rolling", base, CELL_FLEETS, 20, twins=True),
+                Cell("S", "rolling", base, CELL_FLEETS, 20, shifted=declared("S_shifted"), shift_seasons=SHIFT_SEASONS)]
+    fixed = [Cell("B0", "fixed", base, FIXED_FLEETS, 30)]
+    fixed += [Cell(name, "fixed", declared(name), FIXED_FLEETS, 20) for name in ("TC", "F+")]
+    fixed.append(Cell("I0", "fixed", sm.InFamily.from_dict(calibration["in_family"]), FIXED_FLEETS, 20))
+    return {"rolling": {cell.name: cell for cell in rolling}, "fixed": {cell.name: cell for cell in fixed}}
+
+
+@cache
+def cells(path=CALIBRATION):
+    return build_cells(json.loads(Path(path).read_text()))
+
+
+def __getattr__(name):
+    """``CELLS`` is built from calibration.json on first use, so importing this module never needs the file."""
+    if name == "CELLS":
+        return cells()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The simulated table
+# ---------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Source:
+    """The real table behind every replication: rows with the candidate features, the C3 linear design and its
+    storm-weighted standardization (fitted on the real eligible rows, as the calibration fitted them), and the
+    table's own header."""
+
+    rows: list
+    design: regression.Design
+    standardization: tuple
+    fields: list
+    table: Path
+    features: Path
+
+
+def load_source(table=RESULTS / "county_storm.csv", features=CANDIDATE_FEATURES):
+    rows = regression.read_table(table, features)
+    design, standardization = sm.linear_design(rows)
+    return Source(rows, design, standardization, sm.table_fields(table), Path(table), Path(features))
+
+
+def check_source(source, calibration):
+    """Refuse a real table, features file or linear design other than the ones calibration.json was fitted on."""
+    problems = []
+    inputs = calibration["inputs"]
+    if regression.sha256(source.table) != inputs["table_sha256"]:
+        problems.append(f"{source.table} is not the calibrated table")
+    if regression.sha256(source.features) != inputs["features_sha256"]:
+        problems.append(f"{source.features} is not the calibrated features file")
+    recorded = calibration["linear_design"]
+    fills = [list(fill) for fill in source.design.fills]
+    if (list(source.design.extras) != recorded["extras"] or len(fills) != len(recorded["fills"])
+            or any(a[0] != b[0] or abs(a[1] - b[1]) > 1e-12 for a, b in zip(fills, recorded["fills"]))
+            or not np.allclose(source.standardization[0], recorded["mean"], rtol=0, atol=1e-12)
+            or not np.allclose(source.standardization[1], recorded["scale"], rtol=0, atol=1e-12)):
+        problems.append("the C3 linear design differs from calibration.json's")
+    if problems:
+        raise SystemExit("The replication inputs differ from the calibration's: " + "; ".join(problems))
+
+
+@dataclass(frozen=True)
+class Simulated:
+    """One replication's layout, the simulated table's rows (layout order), their drivers and labels."""
+
+    layout: tuple
+    rows: list
+    drivers: sm.Drivers
+    labels: np.ndarray
+
+
+def cell_layout(rows, cell, root, replication):
+    """The cell's layout from stream 0, with N-'s halving sub-stream or N+'s twins."""
+    halving = sm.stream_rng(root, replication, sm.LAYOUT, sm.HALVING) if cell.halving else None
+    return sm.make_layout(rows, cell.layout, sm.stream_rng(root, replication, sm.LAYOUT), halving_rng=halving,
+                          twins=cell.twins)
+
+
+def n_minus_kept(rows, root, replication):
+    """The real roster indices N- keeps in this replication: its halving sub-stream replayed on the base layout."""
+    layout = sm.make_layout(rows, "rolling", sm.stream_rng(root, replication, sm.LAYOUT),
+                            halving_rng=sm.stream_rng(root, replication, sm.LAYOUT, sm.HALVING))
+    return {entry.roster for entry in layout}
+
+
+def simulate(cell, source, root, replication):
+    """The layout and one label per row: each storm's draw from stream 1, keyed by its real roster index and copy
+    index, from that storm's mechanism (per season in cell S)."""
+    layout = cell_layout(source.rows, cell, root, replication)
+    count = len(sm.layout_rows(source.rows, layout)[0])
+    placeholder = sm.simulated_rows(source.rows, layout, np.zeros(count, dtype=np.int64))
+    drivers = sm.Drivers.from_rows(placeholder, source.design, source.standardization)
+    labels = np.empty(count, dtype=np.int64)
+    for position, entry in enumerate(layout):
+        index = drivers.rows_of(position)
+        rng = sm.storm_rng(root, replication, sm.LABELS, entry.roster, entry.copy)
+        fractions = sm.sample_storm(cell.mechanism_of(entry.season), drivers, position, 1, rng)[0]
+        labels[index] = sm.labels_from_fractions(fractions, drivers.customers[index])
+    return Simulated(layout, sm.simulated_rows(source.rows, layout, labels), drivers, labels)
+
+
+def seeds_record(cell, root, replication):
+    return {"root": root, "replication": replication,
+            "streams": {"layout": sm.LAYOUT, "labels": sm.LABELS, "reference": sm.REFERENCE,
+                        "validation": sm.VALIDATION, "scoring": sm.SCORING, "training": sm.TRAINING,
+                        "generator": sm.GENERATOR},
+            "halving_substream": sm.HALVING if cell.halving else None,
+            "keys": "SeedSequence(root, spawn_key=(replication, stream)) for the layout, with the halving sub-stream "
+                    "appended; (replication, stream, real roster index, copy index) for per-storm draws"}
+
+
+def write_inputs(folder, source, simulated, cell, seeds):
+    """The simulated table (the real header), the features file (no sidecar) and the truth sidecar."""
+    inputs = folder / "inputs"
+    inputs.mkdir(parents=True, exist_ok=True)
+    sm.write_table(inputs / "county_storm.csv", simulated.rows, source.fields)
+    sm.write_features(inputs / "features.csv", simulated.rows)
+    sm.write_truth(folder / "truth.json", source.rows, simulated.layout, cell.to_dict(), seeds, cell.mechanism)
+    return inputs / "county_storm.csv", inputs / "features.csv"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Analysis sets, storm tails and the inference check
+# ---------------------------------------------------------------------------------------------------------------
+
+def analysis_sets(cell):
+    """main for every cell; rolling B0 adds seasons_2021_2025 and n_minus_kept, and N+ adds n_minus_kept (the storms
+    the S and N- contrasts share)."""
+    if cell.layout == "rolling" and cell.name == "B0":
+        return ANALYSIS_SETS
+    if cell.layout == "rolling" and cell.twins:
+        return (MAIN, N_MINUS_KEPT)
+    return (MAIN,)
+
+
+def membership(cell, entry, kept):
+    """The analysis sets of one test storm. main holds every test storm, except that N+ keeps its originals, N- has
+    only its kept storms anyway, and S keeps seasons 2021-2025."""
+    original = entry.copy == 0
+    sets = {MAIN: original and (entry.season in cell.shift_seasons if cell.shift_seasons else True)}
+    names = analysis_sets(cell)
+    if SEASONS_2021_2025 in names:
+        sets[SEASONS_2021_2025] = entry.season in SHIFT_SEASONS
+    if N_MINUS_KEPT in names:
+        sets[N_MINUS_KEPT] = original and entry.roster in kept
+    return sets
+
+
+class PooledTail:
+    """The storm tails of one (setting, analysis set, policy), kept exactly from the only draws that can reach them.
+
+    The storm tail at level a is the CVaR of the losses pooled over the set's ``storms`` storms (equal storm weights)
+    and their ``draws`` draws each, with the effective number of storms in its tail, as
+    simulation_references.storm_tail computes them from every loss. Every pooled draw has the same weight, so the
+    tail at the lowest level lies within the largest ceil((1 - a) storms draws) losses. Only those are kept (with
+    their storms, in arrival order, so ties resolve as in storm_tail's stable sort), and the rest of each storm's
+    per-draw losses is dropped as soon as the storm has been added.
+    """
+
+    def __init__(self, storms, draws, levels=STORM_TAIL_LEVELS):
+        self.storms, self.draws, self.levels = storms, draws, tuple(levels)
+        total = storms * draws
+        self.keep = min(total, math.ceil((1 - min(self.levels)) * total) + KEEP_MARGIN)
+        self.values, self.owners, self.size, self.added = [], [], 0, 0
+        self.floor = None
+
+    def add(self, storm, losses):
+        """Add the next storm (its position in the set, in arrival order) and its loss on each draw."""
+        losses = np.asarray(losses, dtype=float)
+        if self.added >= self.storms or losses.shape != (self.draws,):
+            raise ValueError(f"Expected {self.storms} storms of {self.draws} draws each")
+        self.added += 1
+        if self.floor is not None:
+            losses = losses[losses > self.floor]  # at least ``keep`` earlier losses rank above these
+        if len(losses):
+            self.values.append(losses)
+            self.owners.append(np.full(len(losses), storm, dtype=np.int16))
+            self.size += len(losses)
+        if self.size > self.keep + max(self.keep // 2, 4 * self.draws):
+            self._prune()
+
+    def _prune(self):
+        values, owners = np.concatenate(self.values), np.concatenate(self.owners)
+        if len(values) > self.keep:
+            threshold = float(np.partition(values, len(values) - self.keep)[len(values) - self.keep])
+            take = values > threshold
+            take[np.flatnonzero(values == threshold)[:self.keep - int(take.sum())]] = True
+            values, owners, self.floor = values[take], owners[take], threshold
+        self.values, self.owners, self.size = [values], [owners], len(values)
+
+    def tails(self):
+        """{level: (CVaR, effective storm count)}, computed as risk_allocation.cvar and storm_tail compute them."""
+        if self.added != self.storms:
+            raise ValueError(f"{self.added} of {self.storms} storms were added")
+        self._prune()
+        values, owners = self.values[0], self.owners[0]
+        total = self.storms * self.draws
+        weight = 1.0 / total
+        normalized = weight / np.full(total, weight).sum()  # cvar normalizes the weights by their sum
+        order = np.argsort(-values, kind="stable")
+        ordered, owner = values[order], owners[order]
+        out = {}
+        for level in self.levels:
+            tail_mass = np.cumsum(np.full(len(ordered), normalized))
+            var = float(ordered[min(int(np.searchsorted(tail_mass, 1 - level)), len(ordered) - 1)])
+            value = var + normalized * float(np.maximum(ordered - var, 0).sum()) / (1 - level)
+            cumulative = np.cumsum(np.full(len(ordered), weight))
+            take = np.minimum(weight, np.maximum((1 - level) - (cumulative - weight), 0.0))
+            share = np.bincount(owner, weights=take, minlength=self.storms) / (1 - level)
+            out[level] = (float(value), float(1.0 / np.sum(share ** 2)))
+        return out
+
+
+def prescriptiveness(means, oracle_means, anchor):
+    """P per policy (last axis) from mean losses; NaN everywhere where the covariate-free gap is at most 1e-9."""
+    means, oracle_means = np.asarray(means, dtype=float), np.asarray(oracle_means, dtype=float)
+    gap = means[..., anchor] - oracle_means
+    valid = gap > GAP_TOLERANCE
+    return np.where(valid[..., None], (means[..., anchor, None] - means) / np.where(valid, gap, 1.0)[..., None],
+                    np.nan)
+
+
+def inference(results, population, pseudo_losses, pseudo_oracle, draws=INFERENCE_DRAWS, pair=INFERENCE_PAIR):
+    """The secondary check of the real-data inference for one B0 replication (primary setting, main set).
+
+    ``results`` are the pipeline's storm rows (run order), ``population`` maps every policy and 'oracle' to its
+    per-storm true expected losses, and ``pseudo_losses`` (storms, K, policies) and ``pseudo_oracle`` (storms, K)
+    hold K pseudo-realizations: one scoring draw per test storm, with the plans held fixed. The realized-label P and
+    its interval come from rolling_evaluation.bootstrap_summary at ``draws`` storm resamples (the real run's 2,000);
+    the same resamples, drawn as it draws them, give the pseudo-realizations' intervals and the paired intervals of
+    ``pair``, vectorized. Targets: the same-storm P_PF of these plans and its paired difference.
+    """
+    policies = list(rolling_evaluation.POLICIES)
+    anchor, first, second = (policies.index(name) for name in ("unconditional", *pair))
+    n = len(results)
+    with patched(rolling_evaluation, "BOOTSTRAP_DRAWS", draws):
+        summary = rolling_evaluation.bootstrap_summary(results, policies,
+                                                       np.random.default_rng(rolling_evaluation.SEED))
+    counts = multiplicities(np.random.default_rng(rolling_evaluation.SEED).integers(0, n, size=(draws, n)), n)
+    realized = np.array([[row[f"{name}_loss"] for name in policies] for row in results])
+    oracle = np.array([row["oracle_loss"] for row in results])
+    losses = np.concatenate([realized[:, None, :], pseudo_losses], axis=1)
+    oracles = np.concatenate([oracle[:, None], pseudo_oracle], axis=1)
+    samples = losses.shape[1]
+    resampled = prescriptiveness((counts @ losses.reshape(n, -1)).reshape(draws, samples, len(policies)) / n,
+                                 counts @ oracles / n, anchor)
+    point = prescriptiveness(losses.mean(axis=0), oracles.mean(axis=0), anchor)
+    difference = resampled[:, :, first] - resampled[:, :, second]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        low, high = np.nanpercentile(resampled, [2.5, 97.5], axis=0)
+        difference_low, difference_high = np.nanpercentile(difference, [2.5, 97.5], axis=0)
+    means = np.array([np.mean(population[name]) for name in policies])
+    target = prescriptiveness(means, float(np.mean(population[ORACLE])), anchor)
+    for column, name in enumerate(policies):  # the vectorized resamples reproduce bootstrap_summary's interval
+        saved = summary["policies"][name]["prescriptiveness_95ci"]
+        regenerated = [low[0, column], high[0, column]]
+        if (saved is None) != (not np.isfinite(regenerated).all()) or (
+                saved is not None and np.max(np.abs(np.subtract(saved, regenerated))) > 1e-9):
+            raise AssertionError(f"The vectorized resamples do not reproduce {name}'s interval: {saved} {regenerated}")
+
+    def counted(lows, highs, value):
+        """How many pseudo-realizations have an interval, cover the target, and exclude zero."""
+        defined = np.isfinite(lows) & np.isfinite(highs)
+        covered = (defined & (lows <= value) & (value <= highs)) if np.isfinite(value) else np.zeros_like(defined)
+        return {"pseudo_realizations": len(lows), "pseudo_defined": int(defined.sum()),
+                "pseudo_covered": int(covered.sum()),
+                "pseudo_excludes_zero": int((defined & ((lows > 0) | (highs < 0))).sum())}
+
+    rows = []
+    for column, name in enumerate(policies):
+        values = summary["policies"][name]
+        interval = values["prescriptiveness_95ci"] or [None, None]
+        rows.append({"statistic": "P", "policy": name, "storms": n, "realized": values["prescriptiveness"],
+                     "realized_lo": interval[0], "realized_hi": interval[1], "population": target[column],
+                     **counted(low[1:, column], high[1:, column], target[column])})
+    population_difference = target[first] - target[second]
+    rows.append({"statistic": "P_difference", "policy": f"{pair[0]}-{pair[1]}", "storms": n,
+                 "realized": point[0, first] - point[0, second], "realized_lo": difference_low[0],
+                 "realized_hi": difference_high[0], "population": population_difference,
+                 **counted(difference_low[1:], difference_high[1:], population_difference)})
+    return rows
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# One replication
+# ---------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Draws:
+    """True draws per storm: EL*'s planning draws (CV* takes the first s_ref of them), validation and scoring draws,
+    and the inference check's pseudo-realizations and storm resamples. The plan's values by default."""
+
+    planning: int = sr.S_REF_EL
+    validation: int = sr.VALIDATION_DRAWS
+    scoring: int = sr.SCORING_DRAWS
+    s_ref_small: int = sr.S_REF_SMALL
+    s_ref_large: int = sr.S_REF_LARGE
+    s_ref_limit: int = sr.S_REF_LIMIT
+    pseudo: int = PSEUDO_REALIZATIONS
+    inference: int = INFERENCE_DRAWS
+
+    def s_ref(self, counties):
+        return sr.s_ref(counties, self.s_ref_small, self.s_ref_large, self.s_ref_limit)
+
+
+DRAWS = Draws()
+
+
+def extra_arms(block, setting, fleets, selections, arms, storm_rng=None):
+    """The generator arms' plans for one captured season block and setting: the Day-3/4 hook.
+
+    ``fleets`` are the block's captured fleets under ``setting``, ``selections`` the run's choices for that season and
+    ``arms`` the names of the arms to run; ``storm_rng(stream, storm_id)`` returns a storm's generator for a per-storm
+    stream (keyed by its real roster and copy), such as stream 6 for the arms' shared sampling draws. It returns
+    {arm: {"plans": {plan name: crews aligned with block.rows}, "training": [training-log rows], "seconds": float}},
+    or {arm: {"error": message}} for an arm that failed: each arm runs in its own try/except, and a failure is
+    recorded in replication.json without discarding the other arms. No arm runs on Day 2, so it returns {}.
+    """
+    return {}
+
+
+class Stopwatch:
+    """Wall-clock seconds by stage, for runtime.json only."""
+
+    def __init__(self):
+        self.seconds, self.started = {}, time.perf_counter()
+
+    @contextlib.contextmanager
+    def stage(self, name):
+        began = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.seconds[name] = self.seconds.get(name, 0.0) + time.perf_counter() - began
+
+
+@dataclass
+class Storm:
+    """A scored test storm: its season block's captures, slice and position, layout entry and analysis sets."""
+
+    captures: list
+    index: int
+    rows: slice
+    entry: sm.LayoutStorm
+    position: int
+    sets: dict
+
+
+STORM_FIELDS = (
+    "setting", "storm_id", "roster", "copy", "season", "counties", "fleet", *ANALYSIS_SETS, "effective_scenarios",
+    "largest_scenario_probability", "s_ref", "cv_tied", "cv_replaced_by_el", "lp_status", "realized_demand",
+    "expected_demand", "p_demand_above_fleet", "expected_demand_over_fleet", "policy", "mean", "cvar_80", "cvar_90",
+    "cvar_95", "shortage", "share_short", "any_short", "idle", "held_back", "regret_cvar_90", "relative_regret_10",
+    "relative_regret_100", "realized_loss",
+)
+METRICS = ("mean", "cvar_80", "cvar_90", "cvar_95", "shortage", "share_short", "any_short", "idle", "held_back",
+           "regret_cvar_90", "relative_regret_10", "relative_regret_100", "realized_loss")
+TRAINING_FIELDS = ("arm", "setting", "season", "fit", "step", "training_loss", "holdout_loss", "nll", "gradient_norm",
+                   "pool_size")
+
+
+def replication_folder(output_dir, cell, replication):
+    return Path(output_dir) / "runs" / cell.layout / cell.name / str(replication)
+
+
+def group_captures(captures):
+    """Captures grouped by season block, in run order (one block per test season, scored under every setting)."""
+    groups = []
+    for item in captures:
+        if groups and groups[-1][0] is item.block:
+            groups[-1][1].append(item)
+        else:
+            groups.append((item.block, [item]))
+    return groups
+
+
+def storm_draws(mechanism, drivers, storm, root, replication, stream, size, order, customers):
+    """Whole customers out on each true draw of one storm (as its label is drawn), from its per-storm stream keyed
+    by its real roster and copy, with the counties re-ordered from the drivers' row order to the block's."""
+    rng = sm.storm_rng(root, replication, stream, storm.entry.roster, storm.entry.copy)
+    fractions = sm.sample_storm(mechanism, drivers, storm.position, size, rng)
+    return sm.labels_from_fractions(fractions[:, order], customers)
+
+
+def scenario_diagnostics(raw):
+    """The pipeline's effective scenario counts per (setting, storm), from its raw storm file."""
+    with (raw / "rolling_storms.csv").open(newline="") as stream:
+        return {(row["setting"], row["storm_id"]): (float(row["effective_scenarios"]),
+                                                    float(row["largest_scenario_probability"]))
+                for row in csv.DictReader(stream)}
+
+
+def run_replication(cell, replication, root, output_dir, config_hash="", source=None, seasons=None, draws=DRAWS):
+    """Simulate, run the patched pipeline, compute the extra arms, references and scores, and write the outputs.
+
+    ``seasons`` overrides the test seasons (rolling: 2018-2025; fixed: 2023) and ``draws`` the draw counts, both for
+    tests only. Returns the replication record (replication.json).
+    """
+    if regression.EXCLUDE_CENSORED:
+        raise SystemExit("Simulation replications run with STORM_JOIN_EXCLUDE_CENSORED unset")
+    watch = Stopwatch()
+    source = source or load_source()
+    folder = replication_folder(output_dir, cell, replication)
+    for stale in (folder / "inputs", folder / "rolling"):
+        if stale.exists():
+            shutil.rmtree(stale)
+    folder.mkdir(parents=True, exist_ok=True)
+    seeds = seeds_record(cell, root, replication)
+    with watch.stage("layout_and_labels"):
+        simulated = simulate(cell, source, root, replication)
+        table, features = write_inputs(folder, source, simulated, cell, seeds)
+    seasons = tuple(seasons or (ROLLING_SEASONS if cell.layout == "rolling" else FIXED_SEASONS))
+    raw = folder / "rolling"
+    raw.mkdir()
+    with (watch.stage("pipeline"), (raw / "run.log").open("w") as log, contextlib.redirect_stdout(log),
+          apply_patches(), capture() as found):
+        summary = rolling_evaluation.run(table, raw, seasons=seasons, setting_names=list(cell.fleets),
+                                         features_path=features)
+    groups = group_captures(found)
+    expected = [setting.name for setting in rolling_evaluation.all_settings() if setting.name in cell.fleets]
+    if ([int(block.rows[0]["season"]) for block, _ in groups] != summary["test_seasons"]
+            or any([item.setting.name for item in items] != expected for _, items in groups)):
+        raise AssertionError("The capture must hold every policy for every test season and setting")
+    settings = [item.setting for item in groups[0][1]]
+    diagnostics = scenario_diagnostics(raw)
+
+    arms = {"requested": list(ARMS[cell.layout]), "run": [], "failed": {}}
+    training, arm_seconds = [], {}
+    position_of = {entry.storm_id: position for position, entry in enumerate(simulated.layout)}
+
+    def storm_generator(stream, storm_id):
+        entry = simulated.layout[position_of[storm_id]]
+        return sm.storm_rng(root, replication, stream, entry.roster, entry.copy)
+
+    with watch.stage("extra_arms"):
+        for block, items in groups:
+            selections = summary["selections"][str(int(block.rows[0]["season"]))]
+            for item in items:
+                if not arms["requested"]:
+                    continue
+                for arm, result in extra_arms(block, item.setting, item.budgets, selections, arms["requested"],
+                                              storm_rng=storm_generator).items():
+                    if "error" in result:
+                        arms["failed"].setdefault(arm, []).append(
+                            {"season": int(block.rows[0]["season"]), "setting": item.setting.name,
+                             "error": result["error"]})
+                        continue
+                    item.plans.update(result["plans"])
+                    training += [{"arm": arm, "setting": item.setting.name, **row}
+                                 for row in result.get("training", ())]
+                    arm_seconds[arm] = arm_seconds.get(arm, 0.0) + float(result.get("seconds", 0.0))
+    extra = [name for name in dict.fromkeys(name for _, items in groups for item in items for name in item.plans)
+             if name not in rolling_evaluation.POLICIES]
+    failed_plans = {name for name in extra if any(name not in item.plans for _, items in groups for item in items)}
+    for _, items in groups:  # an arm that failed anywhere in the replication is dropped everywhere
+        for item in items:
+            for name in failed_plans:
+                item.plans.pop(name, None)
+    planned = (*rolling_evaluation.POLICIES, *(name for name in extra if name not in failed_plans))
+    arms["run"] = [arm for arm in arms["requested"] if arm not in arms["failed"]]
+    names = (*planned, *REFERENCES, ORACLE)
+
+    kept = n_minus_kept(source.rows, root, replication) if N_MINUS_KEPT in analysis_sets(cell) else set()
+    storms = []
+    for block, items in groups:
+        for index, rows in enumerate(storm_slices(block.sizes)):
+            position = position_of[block.rows[rows.start]["storm_id"]]
+            entry = simulated.layout[position]
+            if cell.twins and entry.copy:
+                continue  # N+ is scored on its originals only
+            storms.append(Storm(items, index, rows, entry, position, membership(cell, entry, kept)))
+    set_names = analysis_sets(cell)
+    sizes = {name: sum(storm.sets[name] for storm in storms) for name in set_names}
+    tails = {(setting.name, set_name, name): PooledTail(sizes[set_name], draws.scoring)
+             for setting in settings for set_name in set_names if sizes[set_name] for name in names}
+    realized_by = {(setting.name, set_name, name): []
+                   for setting in settings for set_name in set_names for name in names}
+    owner = dict.fromkeys(set_names, 0)
+    inference_cell = cell.layout == "rolling" and cell.name == "B0"
+    gathered = {"results": [], "population": {name: [] for name in (*rolling_evaluation.POLICIES, ORACLE)},
+                "losses": [], "oracle": []}
+    storm_rows, flags, planning_seconds, realized_gap = [], {}, [], 0.0
+    fips = [row["fips_code"] for row in simulated.rows]
+
+    for number, storm in enumerate(storms):
+        block = storm.captures[0].block
+        local = simulated.drivers.rows_of(storm.position)
+        column = {fips[row]: k for k, row in enumerate(local)}
+        order = np.array([column[row["fips_code"]] for row in block.rows[storm.rows]])
+        customers = simulated.drivers.customers[local][order]
+        if not (np.array_equal(customers, block.customers[storm.rows])
+                and np.array_equal(simulated.labels[local][order], block.observed[storm.rows])):
+            raise AssertionError(f"The draws of {storm.entry.storm_id} do not align with its block rows")
+        mechanism = cell.mechanism_of(storm.entry.season)
+        with watch.stage("sampling"):
+            planning, validation, scoring = (
+                storm_draws(mechanism, simulated.drivers, storm, root, replication, stream, size, order, customers)
+                for stream, size in ((sm.REFERENCE, draws.planning), (sm.VALIDATION, draws.validation),
+                                     (sm.SCORING, draws.scoring)))
+        for item in storm.captures:
+            setting, budget = item.setting, float(item.budgets[storm.index])
+            crews = setting.customers_per_crew
+            with watch.stage("references"):
+                began = time.perf_counter()
+                references = sr.reference_plans(planning / crews, validation / crews, budget, setting,
+                                                draws.s_ref(len(order)))
+                planning_seconds.append({"setting": setting.name, "storm_id": storm.entry.storm_id,
+                                         "counties": len(order), "s_ref": references["s_ref"],
+                                         "s_ref_el": draws.planning, "cvar_lp": references["lp_seconds"],
+                                         "references": time.perf_counter() - began})
+            plans = {name: item.plans[name][storm.rows] for name in planned}
+            plans.update({name: references[name] for name in REFERENCES})
+            realized = block.observed[storm.rows] / crews
+            with watch.stage("scoring"):
+                scores = sr.score(plans, scoring / crews, budget, setting, realized, keep_losses=True)
+            pipeline, storm_level = item.results[storm.index], scores["__storm__"]
+            pairs = [(scores[name]["realized_loss"], pipeline[f"{name}_loss"]) for name in rolling_evaluation.POLICIES]
+            for mine, theirs in [*pairs, (storm_level["realized_oracle_loss"], pipeline["oracle_loss"])]:
+                realized_gap = max(realized_gap, abs(mine - theirs) / max(1.0, abs(theirs)))
+            if realized_gap > REALIZED_TOLERANCE:  # the realized loss on the table's own label is the pipeline's
+                raise AssertionError(f"Realized losses of {storm.entry.storm_id} differ from the pipeline's")
+            scores[ORACLE] = {"mean": storm_level["oracle_mean"], "cvar_80": storm_level["oracle_cvar_80"],
+                              "cvar_90": storm_level["oracle_cvar_90"], "cvar_95": storm_level["oracle_cvar_95"],
+                              "realized_loss": storm_level["realized_oracle_loss"]}
+            flag = {"s_ref": references["s_ref"], "cv_tied": references["cv_tied"],
+                    "cv_replaced_by_el": references["cv_replaced_by_el"], "lp_status": references["lp_status"]}
+            flags.setdefault(setting.name, {})[storm.entry.storm_id] = flag
+            effective, largest = diagnostics[(setting.name, storm.entry.storm_id)]
+            common = {"setting": setting.name, "storm_id": storm.entry.storm_id, "roster": storm.entry.roster,
+                      "copy": storm.entry.copy, "season": storm.entry.season, "counties": len(order), "fleet": budget,
+                      **{name: (int(storm.sets[name]) if name in storm.sets else None) for name in ANALYSIS_SETS},
+                      "effective_scenarios": effective, "largest_scenario_probability": largest, **flag,
+                      **{key: storm_level[key] for key in ("realized_demand", "expected_demand",
+                                                           "p_demand_above_fleet", "expected_demand_over_fleet")}}
+            setting_rank = [s.name for s in settings].index(setting.name)
+            for rank, name in enumerate(names):
+                storm_rows.append(((setting_rank, number, rank),
+                                   {**common, "policy": name, **{key: scores[name].get(key) for key in METRICS}}))
+            with watch.stage("storm_tails"):
+                for set_name in set_names:
+                    if storm.sets[set_name]:
+                        for name in names:
+                            tails[(setting.name, set_name, name)].add(owner[set_name], scores["__losses__"][name])
+                            realized_by[(setting.name, set_name, name)].append(scores[name]["realized_loss"])
+            if inference_cell and setting.name == rolling_evaluation.PRIMARY.name and storm.sets[MAIN]:
+                gathered["results"].append(pipeline)
+                for name in gathered["population"]:
+                    gathered["population"][name].append(scores[name]["mean"])
+                gathered["losses"].append(np.stack([scores["__losses__"][name][:draws.pseudo]
+                                                    for name in rolling_evaluation.POLICIES], axis=1))
+                gathered["oracle"].append(scores["__losses__"][ORACLE][:draws.pseudo])
+        for set_name in set_names:
+            owner[set_name] += int(storm.sets[set_name])
+
+    with watch.stage("storm_tails"):
+        storm_tails, realized_tails = {}, {}
+        for (setting_name, set_name, name), accumulator in tails.items():
+            values = accumulator.tails()
+            storm_tails.setdefault(setting_name, {}).setdefault(set_name, {})[name] = {
+                **{f"cvar_{round(100 * level)}": values[level][0] for level in STORM_TAIL_LEVELS},
+                **{f"cvar_{round(100 * level)}_effective_storms": values[level][1] for level in STORM_TAIL_LEVELS}}
+        for (setting_name, set_name, name), values in realized_by.items():
+            if values:
+                weights = np.full(len(values), 1 / len(values))
+                realized_tails.setdefault(setting_name, {}).setdefault(set_name, {})[name] = {
+                    f"cvar_{round(100 * level)}": cvar(np.array(values), weights, level)
+                    for level in REALIZED_TAIL_LEVELS}
+    tails.clear()
+    inference_rows = []
+    if inference_cell:
+        with watch.stage("inference"):
+            inference_rows = inference(gathered["results"], gathered["population"], np.stack(gathered["losses"]),
+                                       np.stack(gathered["oracle"]), draws.inference)
+
+    record = {
+        "layout": cell.layout, "cell": cell.name, "replication": replication, "config_hash": config_hash,
+        "pilot": root == sm.PILOT_SEED, "seeds": seeds, "cell_parameters": cell.to_dict(), "fleets": list(cell.fleets),
+        "test_seasons": summary["test_seasons"], "skipped_seasons": summary["skipped_seasons"],
+        "draws": {"planning": draws.planning, "validation": draws.validation, "scoring": draws.scoring,
+                  "s_ref": {"small": draws.s_ref_small, "large": draws.s_ref_large, "limit": draws.s_ref_limit},
+                  "pseudo_realizations": draws.pseudo if inference_cell else None,
+                  "inference_resamples": draws.inference if inference_cell else None},
+        "layout_map": [{"storm_id": e.storm_id, "roster": e.roster, "copy": e.copy, "season": e.season}
+                       for e in simulated.layout],
+        "analysis_set_names": list(set_names), "policies": list(names),
+        "analysis_sets": {name: [storm.entry.storm_id for storm in storms if storm.sets[name]] for name in set_names},
+        "scored_storms": [storm.entry.storm_id for storm in storms],
+        "selections": summary["selections"],
+        "risk_plans_tied_with_expected_loss": summary["risk_plans_tied_with_expected_loss"],
+        "reference_flags": flags, "storm_tails": storm_tails, "realized_storm_tails": realized_tails,
+        "inference": inference_rows, "arms": arms,
+        "checks": {"realized_loss_max_relative_difference_from_pipeline": realized_gap},
+    }
+    with watch.stage("write"):
+        write_gzip_csv(folder / "storms.csv.gz", STORM_FIELDS,
+                       [row for _, row in sorted(storm_rows, key=lambda item: item[0])])
+        write_gzip_csv(folder / "training.csv.gz", TRAINING_FIELDS, training)
+        if replication != 0:  # the simulated table and the raw rolling outputs are kept for replication 0 only
+            shutil.rmtree(folder / "inputs")
+            shutil.rmtree(raw)
+    runtime = {
+        "layout": cell.layout, "cell": cell.name, "replication": replication, "config_hash": config_hash,
+        "seconds": {**watch.seconds, "total": time.perf_counter() - watch.started},
+        "pipeline_summary_seconds": summary["seconds"],
+        "lp_seconds": {"total": float(sum(item["cvar_lp"] for item in planning_seconds)),
+                       "count": len(planning_seconds),
+                       "max": float(max((item["cvar_lp"] for item in planning_seconds), default=0.0))},
+        "planning": planning_seconds, "arms_seconds": arm_seconds, "environment": recorded_environment(PACKAGES),
+    }
+    write_atomic(folder / "runtime.json", json_text(runtime))
+    write_atomic(folder / "replication.json", json_text(record))  # last: its presence marks a finished replication
+    (folder / "failure.json").unlink(missing_ok=True)
+    return record
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------------------------------------------
+
+def plain(value):
+    """JSON-ready values: Python numbers, lists and dicts, with NaN and infinities as None."""
+    if isinstance(value, dict):
+        return {str(key): plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return [plain(item) for item in value]
+    if isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
+    return value
+
+
+def json_text(value):
+    return json.dumps(plain(value), indent=2) + "\n"
+
+
+def cell_text(value):
+    """One CSV cell: empty for None and NaN, 'inf' for infinities, repr for other floats."""
+    if value is None:
+        return ""
+    if isinstance(value, (bool, np.bool_)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)):
+        value = float(value)
+        return "" if math.isnan(value) else repr(value)
+    if isinstance(value, np.integer):
+        return str(int(value))
+    return str(value)
+
+
+def gzip_bytes(data):
+    """Gzip with neither the time nor a file name in the header."""
+    buffer = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as stream:
+        stream.write(data)
+    return buffer.getvalue()
+
+
+def write_atomic(path, data):
+    path = Path(path)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(data.encode() if isinstance(data, str) else data)
+    os.replace(temporary, path)
+
+
+def csv_text(fields, rows):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(fields)
+    writer.writerows([cell_text(row.get(name)) for name in fields] for row in rows)
+    return buffer.getvalue()
+
+
+def write_gzip_csv(path, fields, rows):
+    write_atomic(path, gzip_bytes(csv_text(fields, rows).encode()))
+
+
+def read_gzip_csv(path):
+    with gzip.open(path, "rt", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def write_gzip_jsonl(path, records):
+    write_atomic(path, gzip_bytes("".join(json.dumps(plain(record), sort_keys=True, separators=(",", ":")) + "\n"
+                                          for record in records).encode()))
+
+
+def read_gzip_jsonl(path):
+    with gzip.open(path, "rt") as stream:
+        return [json.loads(line) for line in stream if line.strip()]
+
+
+def recorded_environment(packages):
+    """Record the interpreter, platform, and package versions behind a run; missing packages are None."""
+    versions = {}
+    for name in packages:
+        try:
+            versions[name] = version(name)
+        except PackageNotFoundError:
+            versions[name] = None
+    return {"python": platform.python_version(), "platform": platform.platform(),
+            "machine": platform.machine(), **versions}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Configuration blocks, hashes and the code check
+# ---------------------------------------------------------------------------------------------------------------
+
+def git(*arguments):
+    return subprocess.run(["git", "--no-optional-locks", *arguments], cwd=REPOSITORY, capture_output=True, text=True,
+                          check=True, timeout=60).stdout
+
+
+def code_sha256():
+    """SHA-256 over every storm_join/*.py file's name and contents, in name order."""
+    digest = hashlib.sha256()
+    for path in sorted(PACKAGE.glob("*.py")):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def changed_code(commit):
+    """The storm_join/*.py files that differ from ``commit``: modified or deleted since it, or untracked."""
+    tracked = git("diff", "--name-only", commit, "--", "storm_join/*.py").split()
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", "storm_join/*.py").split()
+    return sorted(set(tracked) | set(untracked))
+
+
+def harness_name(layout, pilot):
+    return f"pilot_{layout}" if pilot else layout
+
+
+def harness_block(layout, chosen, replications, root, pilot, calibration_path, draws=DRAWS):
+    """A harness's config.json block, without its code fields (commit, uncommitted files, code hash)."""
+    return {
+        "harness": harness_name(layout, pilot), "layout": layout, "pilot": pilot, "seed_root": root,
+        "cells": {cell.name: {**cell.to_dict(), "replications": replications[cell.name]} for cell in chosen},
+        "test_seasons": list(ROLLING_SEASONS if layout == "rolling" else FIXED_SEASONS),
+        "draws": {"s_ref_el": draws.planning, "validation": draws.validation, "scoring": draws.scoring,
+                  "s_ref": {"small": draws.s_ref_small, "large": draws.s_ref_large, "limit": draws.s_ref_limit},
+                  "pseudo_realizations": draws.pseudo, "inference_resamples": draws.inference},
+        "s_gen": S_GEN, "alpha": sr.ALPHA, "tail_levels": list(sr.TAIL_LEVELS),
+        "storm_tail_levels": list(STORM_TAIL_LEVELS), "realized_tail_levels": list(REALIZED_TAIL_LEVELS),
+        "patches": {"grids": REDUCED_GRIDS, "scenario_bandwidths": list(REDUCED_BANDWIDTHS),
+                    "robust_gammas": list(REDUCED_GAMMAS), "bootstrap_draws": REDUCED_BOOTSTRAP,
+                    "dispatch": "simulation_dispatch.fast_expected_loss_dispatch",
+                    "stubbed": ["frontier", "integer_versions"]},
+        "arms": list(ARMS[layout]), "chunk_minutes": CHUNK_MINUTES,
+        "plan_sha256": regression.sha256(PLAN), "calibration_sha256": regression.sha256(calibration_path),
+    }
+
+
+def code_fields(allow_uncommitted):
+    """The commit a new block records, the files that differ from it, and the code hash; refuses a dirty checkout
+    unless ``allow_uncommitted`` (smoke runs and development only)."""
+    try:
+        commit = git("rev-parse", "HEAD").strip()
+        changed = changed_code(commit)
+    except (OSError, subprocess.SubprocessError) as error:
+        if not allow_uncommitted:
+            raise SystemExit(f"git is needed to record the harness's commit ({error})")
+        commit, changed = None, ["(git unavailable)"]
+    if changed and not allow_uncommitted:
+        raise SystemExit(f"storm_join/*.py differs from {commit}: {', '.join(changed)}. Commit first (a harness runs "
+                         "from a worktree at its commit), or pass --allow-uncommitted for a smoke run")
+    return {"commit": commit, "uncommitted": changed, "code_sha256": code_sha256()}
+
+
+def check_code(block):
+    """Refuse to start when any storm_join/*.py file differs from the block's commit (or, for a block written from
+    an uncommitted checkout, from the code it recorded)."""
+    if block["uncommitted"]:
+        if code_sha256() != block["code_sha256"]:
+            raise SystemExit("storm_join/*.py differs from the code this harness's block recorded")
+        return
+    try:
+        changed = changed_code(block["commit"])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Cannot compare storm_join/*.py with the harness's commit {block['commit']}: {error}")
+    if changed:
+        raise SystemExit(f"storm_join/*.py differs from the harness's commit {block['commit']}: {', '.join(changed)}; "
+                         "run the chunk from a worktree checked out at that commit")
+
+
+def configuration_hash(block, calibration_path):
+    """SHA-256 of the block (canonical JSON), a newline, and calibration.json's bytes."""
+    digest = hashlib.sha256(json.dumps(plain(block), sort_keys=True, separators=(",", ":")).encode())
+    digest.update(b"\n")
+    digest.update(Path(calibration_path).read_bytes())
+    return digest.hexdigest()
+
+
+def settle_block(output, block, allow_uncommitted):
+    """The harness's stored block: written now when config.json lacks it, otherwise checked against this run's."""
+    path = output / CONFIG
+    config = json.loads(path.read_text()) if path.exists() else {}
+    stored = config.get(block["harness"])
+    if stored is None:
+        stored = {**block, **code_fields(allow_uncommitted)}
+        config[block["harness"]] = stored
+        write_atomic(path, json.dumps(plain(config), indent=2, sort_keys=True) + "\n")
+        print(f"wrote the {block['harness']} block to {path}", flush=True)
+    else:
+        differences = sorted(key for key in {*block, *stored} - {"commit", "uncommitted", "code_sha256"}
+                             if plain(block.get(key)) != stored.get(key))
+        if differences:
+            raise SystemExit(f"This run's configuration differs from the {block['harness']} block in {path} "
+                             f"({', '.join(differences)}); a harness keeps its block")
+    check_code(stored)
+    return stored
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Chunks
+# ---------------------------------------------------------------------------------------------------------------
+
+def committed_hashes(output):
+    """(layout, cell, replication) -> configuration hashes of the replications in the committed log."""
+    path = output / "replication_log.jsonl.gz"
+    found = {}
+    for record in (read_gzip_jsonl(path) if path.exists() else ()):
+        found.setdefault((record["layout"], record["cell"], record["replication"]), set()).add(record["config_hash"])
+    return found
+
+
+def replication_status(output, cell, replication, config_hash, committed):
+    """'done' when the replication's outputs or its committed rows carry this hash, 'mismatch' when they carry only
+    another (reported, never overwritten), and 'pending' when there are none."""
+    path = replication_folder(output, cell, replication) / "replication.json"
+    hashes = set(committed.get((cell.layout, cell.name, replication), ()))
+    if path.exists():
+        hashes.add(json.loads(path.read_text())["config_hash"])
+    if config_hash in hashes:
+        return "done"
+    return "mismatch" if hashes else "pending"
+
+
+def initialize_worker():
+    """Each worker process: one BLAS and OpenMP thread (torch reads OMP_NUM_THREADS) and no censored-label switch."""
+    for name in THREAD_VARIABLES:
+        os.environ[name] = "1"
+    os.environ.pop("STORM_JOIN_EXCLUDE_CENSORED", None)
+
+
+def run_job(job):
+    """One replication in a worker process; failures are written to failure.json and returned, never raised."""
+    began = time.perf_counter()
+    cell = cells(job["calibration"])[job["layout"]][job["cell"]]
+    try:
+        source = load_source()
+        check_source(source, json.loads(Path(job["calibration"]).read_text()))
+        run_replication(cell, job["replication"], job["root"], job["output_dir"], job["config_hash"], source)
+        return {**job, "status": "done", "seconds": time.perf_counter() - began}
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - the parent records every failure and carries on
+        folder = replication_folder(job["output_dir"], cell, job["replication"])
+        folder.mkdir(parents=True, exist_ok=True)
+        message = "".join(traceback.format_exception(error))
+        write_atomic(folder / "failure.json", json_text({**job, "error": message}))
+        return {**job, "status": "failed", "error": message, "seconds": time.perf_counter() - began}
+
+
+def dispatch(jobs, workers, slowest, started=None, limit_seconds=CHUNK_MINUTES * 60, worker=run_job):
+    """Run jobs on a spawn pool, one process per replication, dispatching a new job only while the chunk's elapsed
+    time (since ``started``) plus the slowest replication time (seen so far, or the given estimate) stays within the
+    limit. Returns the finished jobs' results and the jobs never dispatched."""
+    started = time.time() if started is None else started
+    finished, pending, running = [], list(jobs), 0
+    if not pending or time.time() - started + slowest > limit_seconds:
+        return finished, pending
+    done = queue.Queue()
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(workers, maxtasksperchild=1, initializer=initialize_worker) as pool:
+        def submit():
+            nonlocal running
+            job = pending.pop(0)
+            submitted = time.time()
+            pool.apply_async(worker, (job,), callback=lambda result: done.put((result, time.time() - submitted)),
+                             error_callback=lambda error: done.put(({**job, "status": "failed", "error": repr(error)},
+                                                                    time.time() - submitted)))
+            running += 1
+
+        def fill():
+            while pending and running < workers and time.time() - started + slowest <= limit_seconds:
+                submit()
+
+        fill()
+        while running:
+            result, seconds = done.get()
+            running -= 1
+            slowest = max(slowest, seconds)
+            finished.append(result)
+            print(f"{result['layout']} {result['cell']} {result['replication']}: {result['status']} in {seconds:.0f} s"
+                  + (f"\n{result['error']}" if result["status"] != "done" else ""), flush=True)
+            fill()
+        pool.close()
+        pool.join()
+    return finished, pending
+
+
+def guard_output(output, pilot):
+    results, simulation = RESULTS.resolve(), SIMULATION_RESULTS.resolve()
+    if within(output, results) and output != simulation:
+        raise SystemExit(f"Simulation runs write to {SIMULATION_RESULTS} or outside storm_join/results")
+    if pilot and within(output, results):
+        raise SystemExit("Pilot outputs are never results: pass an --output-dir outside storm_join/results")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--layout", choices=LAYOUTS, default="rolling")
+    parser.add_argument("--cells", default="all", help="comma-separated cells of the layout, or all (default)")
+    parser.add_argument("--replications", type=int, default=None,
+                        help="replications 0..R-1 of every chosen cell (default: each cell's planned count)")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--output-dir", type=Path, default=SIMULATION_RESULTS)
+    parser.add_argument("--pilot", action="store_true", help="use the pilot seed root 20261120")
+    parser.add_argument("--resume", action="store_true",
+                        help="skip replications already finished under this configuration hash")
+    parser.add_argument("--slowest", type=float, default=0.0,
+                        help="the slowest replication's seconds (from the pilot), for the 110-minute dispatch rule")
+    parser.add_argument("--allow-uncommitted", action="store_true",
+                        help="let a new block record an uncommitted checkout (smoke runs and development only)")
+    parser.add_argument("--calibration", type=Path, default=CALIBRATION)
+    parser.add_argument("--aggregate", action="store_true", help="only rebuild the aggregates from finished runs")
+    parser.add_argument("--fidelity-check", action="store_true",
+                        help="run the patched pipeline once on the real table (primary setting) and compare P")
+    args = parser.parse_args(argv)
+    started = time.time()
+    output = args.output_dir.resolve()
+    if args.fidelity_check:
+        fidelity_check(output)
+        return
+    guard_output(output, args.pilot)
+    output.mkdir(parents=True, exist_ok=True)
+    if args.aggregate:
+        aggregate(output)
+        return
+    calibration = args.calibration.resolve()
+    available = cells(calibration)[args.layout]
+    names = list(available) if args.cells == "all" else args.cells.split(",")
+    unknown = [name for name in names if name not in available]
+    if unknown:
+        raise SystemExit(f"Unknown {args.layout} cells {unknown}; choose from {list(available)}")
+    chosen = [available[name] for name in names]
+    replications = {cell.name: args.replications or cell.replications for cell in chosen}
+    root = sm.PILOT_SEED if args.pilot else sm.ROOT_SEED
+    check_source(load_source(), json.loads(calibration.read_text()))
+    block = settle_block(output, harness_block(args.layout, chosen, replications, root, args.pilot, calibration),
+                         args.allow_uncommitted)
+    config_hash = configuration_hash(block, calibration)
+    committed = committed_hashes(output)
+    status = {(cell.name, r): replication_status(output, cell, r, config_hash, committed)
+              for cell in chosen for r in range(replications[cell.name])}
+    existing = [key for key, value in status.items() if value != "pending"]
+    if existing and not args.resume:
+        raise SystemExit(f"{len(existing)} replications already have outputs (e.g. {existing[:3]}); pass --resume")
+    mismatches = [key for key, value in status.items() if value == "mismatch"]
+    for name, replication in mismatches:
+        print(f"{args.layout} {name} {replication}: stored under another configuration hash; not overwritten",
+              flush=True)
+    jobs = [{"layout": args.layout, "cell": name, "replication": replication, "root": root,
+             "output_dir": str(output), "config_hash": config_hash, "calibration": str(calibration)}
+            for (name, replication), value in status.items() if value == "pending"]
+    print(f"{block['harness']}: hash {config_hash[:12]}, {len(jobs)} replications to run, "
+          f"{sum(value == 'done' for value in status.values())} done, {len(mismatches)} mismatched", flush=True)
+    for name in THREAD_VARIABLES:  # spawned workers inherit these before numpy loads
+        os.environ[name] = "1"
+    os.environ.pop("STORM_JOIN_EXCLUDE_CENSORED", None)
+    finished, remaining = dispatch(jobs, args.workers, args.slowest, started)
+    aggregate(output)
+    failed = [result for result in finished if result["status"] != "done"]
+    print(f"chunk finished: {len(finished) - len(failed)} done, {len(failed)} failed, {len(remaining)} not dispatched "
+          f"(remaining), {len(mismatches)} mismatched", flush=True)
+    if failed or mismatches:
+        raise SystemExit(1)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Aggregates
+# ---------------------------------------------------------------------------------------------------------------
+
+KEY_FIELDS = ("layout", "cell", "replication", "config_hash", "pilot")
+SET_FIELDS = ("binding_storms", "sum_p_demand_above_fleet", "median_expected_demand_over_fleet", "top3_gap_share",
+              "sum_fleet", "sum_expected_demand", "sum_realized_demand")
+REPLICATION_FIELDS = (
+    *KEY_FIELDS, "setting", "analysis_set", "policy", "storms", "sum_mean", "sum_cvar_80", "sum_cvar_90",
+    "sum_cvar_95", "sum_weighted_mean", "sum_shortage", "sum_share_short", "sum_any_short", "sum_idle",
+    "sum_held_back", "sum_realized_loss", "storm_tail_80", "storm_tail_80_effective_storms", "storm_tail_90",
+    "storm_tail_90_effective_storms", "realized_tail_80", "realized_tail_90", "sum_regret_cvar_90",
+    "sum_relative_regret_10", "storms_relative_regret_10", "sum_relative_regret_100", "storms_relative_regret_100",
+    *(f"relative_regret_{alpha}_largest_{k}" for alpha in (10, 100) for k in (1, 2, 3)), *SET_FIELDS,
+)
+# storms_b0.csv.gz keeps, for every policy, the storm-level values the figures and diagnostics need (ceilings by roster
+# size and by E[D]/B, and idle and held-back crews); every replication folder's storms.csv.gz holds all of them.
+STORMS_B0_FIELDS = (*KEY_FIELDS, *(name for name in STORM_FIELDS if name not in (
+    "effective_scenarios", "largest_scenario_probability", "lp_status", "shortage", "share_short", "any_short",
+    "regret_cvar_90", "relative_regret_10", "relative_regret_100")))
+INFERENCE_FIELDS = (*KEY_FIELDS, "setting", "analysis_set", "statistic", "policy", "storms", "realized",
+                    "realized_lo", "realized_hi", "population", "pseudo_realizations", "pseudo_defined",
+                    "pseudo_covered", "pseudo_excludes_zero")
+AGGREGATE_FILES = ("replications.csv.gz", "inference_b0.csv.gz", "storms_b0.csv.gz", "gendfl_training.csv.gz",
+                   "replication_log.jsonl.gz", "runtime.jsonl.gz")
+
+
+def number(text):
+    return float(text) if text not in ("", None) else None
+
+
+SUMMED = tuple(field for field in METRICS if not field.startswith("relative_regret"))
+
+
+def summed(rows, field):
+    """The sum of one storm metric over rows, or None when any storm lacks it (perfect foresight's plan metrics)."""
+    values = [number(row[field]) for row in rows]
+    return None if any(value is None for value in values) else float(sum(values))
+
+
+def storm_weight(row):
+    """The storm-normalized weight w = 1 / max(B_s, E[D_s]) (0 when both vanish, where every loss is 0)."""
+    scale = max(number(row["fleet"]), number(row["expected_demand"]))
+    return 1 / scale if scale > 0 else 0.0
+
+
+def set_values(storm_level, unconditional):
+    """Per (setting, analysis set): the realized binding count, the summed P(D > B), the median E[D]/B, the share of
+    the realized covariate-free-to-perfect-foresight gap held by the three storms contributing most, and totals."""
+    fleets = np.array([number(row["fleet"]) for row in storm_level])
+    expected = np.array([number(row["expected_demand"]) for row in storm_level])
+    realized = np.array([number(row["realized_demand"]) for row in storm_level])
+    ratios = [number(row["expected_demand_over_fleet"]) for row in storm_level]
+    gaps = np.sort([number(a["realized_loss"]) - number(b["realized_loss"])
+                    for a, b in zip(unconditional, storm_level, strict=True)])[::-1]
+    return {
+        "binding_storms": int(np.sum(realized > fleets)),
+        "sum_p_demand_above_fleet": summed(storm_level, "p_demand_above_fleet"),
+        "median_expected_demand_over_fleet": float(np.median(ratios)) if ratios else None,
+        "top3_gap_share": float(gaps[:3].sum() / gaps.sum()) if gaps.sum() > GAP_TOLERANCE else None,
+        "sum_fleet": float(fleets.sum()), "sum_expected_demand": float(expected.sum()),
+        "sum_realized_demand": float(realized.sum()),
+    }
+
+
+def replication_rows(record, storms):
+    """replications.csv.gz rows of one replication: per (setting, analysis set, policy), sums over the set's storms,
+    the storm tails, the realized storm tails and the relative regrets (sums over the storms where they are defined,
+    their counts and the three largest values); per (setting, analysis set), the values of ``set_values``."""
+    key = {"layout": record["layout"], "cell": record["cell"], "replication": record["replication"],
+           "config_hash": record["config_hash"], "pilot": int(record["pilot"])}
+    rows = []
+    for setting in record["fleets"]:
+        for set_name in record["analysis_set_names"]:
+            members = [row for row in storms if row["setting"] == setting and row[set_name] == "1"]
+            by_policy = {name: [row for row in members if row["policy"] == name] for name in record["policies"]}
+            storm_level = by_policy[ORACLE]  # one row per storm, carrying the storm-level columns
+            weight = {row["storm_id"]: storm_weight(row) for row in storm_level}
+            shared = set_values(storm_level, by_policy["unconditional"])
+            tails = record["storm_tails"].get(setting, {}).get(set_name, {})
+            realized_tails = record["realized_storm_tails"].get(setting, {}).get(set_name, {})
+            for name in record["policies"]:
+                chosen, tail = by_policy[name], tails.get(name, {})
+                row = {**key, "setting": setting, "analysis_set": set_name, "policy": name, "storms": len(chosen),
+                       **{f"sum_{field}": summed(chosen, field) for field in SUMMED},
+                       "sum_weighted_mean": float(sum(number(r["mean"]) * weight[r["storm_id"]] for r in chosen)),
+                       "storm_tail_80": tail.get("cvar_80"), "storm_tail_90": tail.get("cvar_90"),
+                       "storm_tail_80_effective_storms": tail.get("cvar_80_effective_storms"),
+                       "storm_tail_90_effective_storms": tail.get("cvar_90_effective_storms"),
+                       "realized_tail_80": realized_tails.get(name, {}).get("cvar_80"),
+                       "realized_tail_90": realized_tails.get(name, {}).get("cvar_90"), **shared}
+                for alpha in (10, 100):
+                    values = [number(r[f"relative_regret_{alpha}"]) for r in chosen]
+                    finite = sorted((v for v in values if v is not None and math.isfinite(v)), reverse=True)
+                    defined = name != ORACLE
+                    row[f"sum_relative_regret_{alpha}"] = float(sum(finite)) if defined else None
+                    row[f"storms_relative_regret_{alpha}"] = len(finite) if defined else None
+                    for k in range(3):
+                        row[f"relative_regret_{alpha}_largest_{k + 1}"] = finite[k] if k < len(finite) else None
+                rows.append(row)
+    return rows
+
+
+def group_key(record):
+    return (record["layout"], record["cell"], int(record["replication"]), record["config_hash"])
+
+
+def sort_key(key):
+    """Layouts and cells in the plan's order (others after them, by name), then replication and hash."""
+    layout, cell, replication, config_hash = key
+    ranks = {name: rank for rank, name in enumerate(CELL_ORDER.get(layout, ()))}
+    layout_rank = LAYOUTS.index(layout) if layout in LAYOUTS else len(LAYOUTS)
+    return (layout_rank, layout, ranks.get(cell, len(ranks)), cell, replication, config_hash)
+
+
+def merged(groups, committed):
+    """New row groups replace committed groups with the same (layout, cell, replication, hash); all are sorted."""
+    combined = dict(committed)
+    combined.update(groups)
+    return [row for key in sorted(combined, key=sort_key) for row in combined[key]]
+
+
+def grouped(rows):
+    groups = {}
+    for row in rows:
+        groups.setdefault(group_key(row), []).append(row)
+    return groups
+
+
+def aggregate(output_dir):
+    """Rebuild the aggregates from the finished replications under runs/ and merge them with the rows already
+    committed in ``output_dir``, keyed by (layout, cell, replication, configuration hash). Deterministic."""
+    output = Path(output_dir)
+    built = {name: {} for name in AGGREGATE_FILES}
+    records = [json.loads(path.read_text()) for path in sorted(output.glob("runs/*/*/*/replication.json"))]
+    for record in sorted(records, key=lambda r: sort_key(group_key(r))):
+        folder = output / "runs" / record["layout"] / record["cell"] / str(record["replication"])
+        key = group_key(record)
+        labels = {"layout": record["layout"], "cell": record["cell"], "replication": record["replication"],
+                  "config_hash": record["config_hash"], "pilot": int(record["pilot"])}
+        storms = read_gzip_csv(folder / "storms.csv.gz")
+        built["replications.csv.gz"][key] = replication_rows(record, storms)
+        if record["inference"]:
+            built["inference_b0.csv.gz"][key] = [{**labels, "setting": rolling_evaluation.PRIMARY.name,
+                                                  "analysis_set": MAIN, **row} for row in record["inference"]]
+        if record["cell"] == "B0":
+            built["storms_b0.csv.gz"][key] = [{**labels, **row} for row in storms]
+        built["gendfl_training.csv.gz"][key] = [{**labels, **row} for row in read_gzip_csv(folder / "training.csv.gz")]
+        built["replication_log.jsonl.gz"][key] = [record]
+        built["runtime.jsonl.gz"][key] = [json.loads((folder / "runtime.json").read_text())]
+    fields = {"replications.csv.gz": REPLICATION_FIELDS, "inference_b0.csv.gz": INFERENCE_FIELDS,
+              "storms_b0.csv.gz": STORMS_B0_FIELDS,
+              "gendfl_training.csv.gz": (*KEY_FIELDS, *TRAINING_FIELDS)}
+    for name in AGGREGATE_FILES:
+        path = output / name
+        jsonl = name.endswith(".jsonl.gz")
+        committed = grouped(read_gzip_jsonl(path) if jsonl else read_gzip_csv(path)) if path.exists() else {}
+        groups = {key: rows for key, rows in built[name].items() if rows}
+        rows = merged(groups, committed)
+        if jsonl:
+            write_gzip_jsonl(path, rows)
+        else:
+            write_gzip_csv(path, fields[name], rows)
+        print(f"{name}: {len(rows)} rows ({len(groups)} replications rebuilt, "
+              f"{len(set(committed) - set(groups))} kept from the committed file)", flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The fidelity check
+# ---------------------------------------------------------------------------------------------------------------
+
+def fidelity_check(output_dir, table=RESULTS / "county_storm.csv", features=CANDIDATE_FEATURES, saved=REAL_SUMMARY):
+    """The patched pipeline once on the real table (primary setting), every policy's P against the saved main run.
+
+    The reduced grids change some selections, so differences are expected; they are reported, not gated.
+    """
+    output = Path(output_dir).resolve()
+    if within(output, RESULTS.resolve()):
+        raise SystemExit("The fidelity check writes outside storm_join/results")
+    began = time.time()
+    with apply_patches():
+        summary = rolling_evaluation.run(table, output / "rolling", setting_names=[rolling_evaluation.PRIMARY.name],
+                                         features_path=features)
+    main_run = json.loads(Path(saved).read_text())
+    reference = main_run["settings_results"]["primary"]["policies"]
+    patched_policies = summary["settings_results"]["primary"]["policies"]
+    rows = [{"policy": name, "saved_p": reference[name]["prescriptiveness"],
+             "patched_p": patched_policies[name]["prescriptiveness"],
+             "difference": patched_policies[name]["prescriptiveness"] - reference[name]["prescriptiveness"]}
+            for name in rolling_evaluation.POLICIES]
+    selections = {year: {key: {"saved": main_run["selections"][year].get(key), "patched": value}
+                         for key, value in choices.items() if main_run["selections"][year].get(key) != value}
+                  for year, choices in summary["selections"].items()}
+    report = {"table_sha256": regression.sha256(table), "features_sha256": regression.sha256(features),
+              "saved_summary": str(saved), "test_storms": summary["settings_results"]["primary"]["test_storms"],
+              "policies": rows, "changed_selections": selections, "seconds": time.time() - began}
+    write_atomic(output / "fidelity.json", json_text(report))
+    print(f"{'policy':16s} {'saved P':>9s} {'patched P':>10s} {'difference':>11s}")
+    for row in rows:
+        print(f"{row['policy']:16s} {row['saved_p']:9.3f} {row['patched_p']:10.3f} {row['difference']:11.4f}")
+    return report
+
+
+if __name__ == "__main__":
+    main()

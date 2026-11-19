@@ -9,3 +9,6 @@ __pycache__/
 /hurricane_ian/tl_2022_us_county.zip
 /hurricane_ian/AL092022_Ian.pdf
 /MIT 15.095 Project Proposal - *.docx
+
+# Per-replication folders of the simulation study (storm_join/simulation_run.py); only the aggregates are committed
+storm_join/results/simulation/runs/

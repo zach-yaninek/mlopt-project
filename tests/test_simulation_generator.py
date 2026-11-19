@@ -4,10 +4,10 @@ import math
 
 import numpy as np
 import pytest
-import torch
 from scipy.stats import multivariate_normal
 
-from storm_join import simulation_generator as sg
+torch = pytest.importorskip("torch")  # the generator needs torch (run with --with torch==2.9.1)
+sg = pytest.importorskip("storm_join.simulation_generator")
 
 
 def batch_from(x, storm_ids, u):
