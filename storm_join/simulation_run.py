@@ -1235,6 +1235,10 @@ def main(argv=None):
                         help="CV*'s planning draws for rosters of at most 40 counties (fixed by the pilot's SAA check)")
     parser.add_argument("--s-ref-large", type=int, default=DRAWS.s_ref_large,
                         help="CV*'s planning draws for rosters above 40 counties (fixed by the pilot's SAA check)")
+    parser.add_argument("--nonbase-replications", type=int, default=None,
+                        help="replications of every cell except B0 (shrinkage step 1 or 6); B0 keeps its count")
+    parser.add_argument("--shrinkage-steps", default="",
+                        help="comma-separated shrinkage steps the pilot triggered, recorded in the block")
     parser.add_argument("--aggregate", action="store_true", help="only rebuild the aggregates from finished runs")
     parser.add_argument("--fidelity-check", action="store_true",
                         help="run the patched pipeline once on the real table (primary setting) and compare P")
@@ -1258,12 +1262,14 @@ def main(argv=None):
     if unknown:
         raise SystemExit(f"Unknown {args.layout} cells {unknown}; choose from {list(available)}")
     chosen = [available[name] for name in names]
-    replications = {cell.name: args.replications or cell.replications for cell in chosen}
+    replications = {cell.name: (args.nonbase_replications if args.nonbase_replications and cell.name != "B0"
+                                else args.replications or cell.replications) for cell in chosen}
     root = sm.PILOT_SEED if args.pilot else sm.ROOT_SEED
     check_source(load_source(), json.loads(calibration.read_text()))
     draws = replace(DRAWS, s_ref_small=args.s_ref_small, s_ref_large=args.s_ref_large)
-    block = settle_block(output, harness_block(args.layout, chosen, replications, root, args.pilot, calibration,
-                                               draws), args.allow_uncommitted)
+    block = harness_block(args.layout, chosen, replications, root, args.pilot, calibration, draws)
+    block["shrinkage_steps"] = [int(step) for step in args.shrinkage_steps.split(",") if step.strip()]
+    block = settle_block(output, block, args.allow_uncommitted)
     config_hash = configuration_hash(block, calibration)
     committed = committed_hashes(output)
     status = {(cell.name, r): replication_status(output, cell, r, config_hash, committed)
@@ -1313,6 +1319,9 @@ REPLICATION_FIELDS = (
 STORMS_B0_FIELDS = (*KEY_FIELDS, *(name for name in STORM_FIELDS if name not in (
     "effective_scenarios", "largest_scenario_probability", "lp_status", "shortage", "share_short", "any_short",
     "regret_cvar_90", "relative_regret_10", "relative_regret_100")))
+# Policies kept in storms_b0.csv.gz (the committed aggregates stay near the plan's 10 MB): the references, perfect
+# foresight, the covariate-free anchor, the Q1-Q2 representatives and every extra (generator or Ban-Rudin) arm.
+STORMS_B0_POLICIES = ("EL*", "CV*", ORACLE, "unconditional", "ridge", "quantile", "rf", "storm_scenarios", "cvar_90")
 INFERENCE_FIELDS = (*KEY_FIELDS, "setting", "analysis_set", "statistic", "policy", "storms", "realized",
                     "realized_lo", "realized_hi", "population", "pseudo_realizations", "pseudo_defined",
                     "pseudo_covered", "pseudo_excludes_zero")
@@ -1422,6 +1431,23 @@ def grouped(rows):
     return groups
 
 
+LOG_DROPPED = ("storm_tails", "realized_storm_tails", "reference_flags")
+
+
+def log_record(record):
+    """replication.json for the committed log, without the storm tails (in replications.csv.gz) and the per-storm
+    reference flags (in storms.csv.gz), which it replaces by their counts per setting."""
+    counts = {}
+    for setting, storms in (record.get("reference_flags") or {}).items():  # {setting: {storm: flags}}
+        counts[setting] = {"storms": len(storms),
+                           "cv_tied": sum(bool(flags.get("cv_tied")) for flags in storms.values()),
+                           "cv_replaced_by_el": sum(bool(flags.get("cv_replaced_by_el")) for flags in storms.values()),
+                           "lp_not_optimal": sum("Optimal" not in str(flags.get("lp_status", "Optimal"))
+                                                 for flags in storms.values())}
+    return {**{key: value for key, value in record.items() if key not in LOG_DROPPED},
+            "reference_flag_counts": counts}
+
+
 def aggregate(output_dir):
     """Rebuild the aggregates from the finished replications under runs/ and merge them with the rows already
     committed in ``output_dir``, keyed by (layout, cell, replication, configuration hash). Deterministic."""
@@ -1439,9 +1465,11 @@ def aggregate(output_dir):
             built["inference_b0.csv.gz"][key] = [{**labels, "setting": rolling_evaluation.PRIMARY.name,
                                                   "analysis_set": MAIN, **row} for row in record["inference"]]
         if record["cell"] == "B0":
-            built["storms_b0.csv.gz"][key] = [{**labels, **row} for row in storms]
+            built["storms_b0.csv.gz"][key] = [{**labels, **row} for row in storms
+                                              if row["policy"] in STORMS_B0_POLICIES
+                                              or row["policy"] not in rolling_evaluation.POLICIES]
         built["gendfl_training.csv.gz"][key] = [{**labels, **row} for row in read_gzip_csv(folder / "training.csv.gz")]
-        built["replication_log.jsonl.gz"][key] = [record]
+        built["replication_log.jsonl.gz"][key] = [log_record(record)]
         built["runtime.jsonl.gz"][key] = [json.loads((folder / "runtime.json").read_text())]
     fields = {"replications.csv.gz": REPLICATION_FIELDS, "inference_b0.csv.gz": INFERENCE_FIELDS,
               "storms_b0.csv.gz": STORMS_B0_FIELDS,
