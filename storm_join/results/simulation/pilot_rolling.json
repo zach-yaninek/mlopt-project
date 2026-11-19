@@ -1,0 +1,594 @@
+{
+  "harness": "main_rolling",
+  "pilot": "5 rolling B0 replications on the pilot seed root 20261120 (S_ref 2,000 up to 40 counties and 1,000 above), then replications 0 and 1 again with S_ref 4,000 and 1,000 to measure the SAA check's choice",
+  "pilot_commits": {
+    "first": "af28725",
+    "s_ref_measurement": "f9352bf"
+  },
+  "saa_check": {
+    "rule": "simulation_plan.md, References: SAA check",
+    "bands": {
+      "small": {
+        "s_ref": 4000,
+        "storms": 20,
+        "all_pass": true,
+        "largest_relative_excess": 0.0005850888733750371
+      },
+      "large": {
+        "s_ref": 1000,
+        "storms": 4,
+        "all_pass": true,
+        "largest_relative_excess": 0.0022262200931261124
+      }
+    },
+    "storms": [
+      {
+        "roster": 15,
+        "counties": 1,
+        "setting": "primary",
+        "fleet": 21.663023530956693,
+        "cvar_el": 1130.0959578761785,
+        "best": 1130.095957876174,
+        "ceiling": 4.547473508864641e-12,
+        "threshold": 0.5650479789380893,
+        "excess_1000": 0.0,
+        "excess_2000": 4.547473508864641e-13,
+        "excess_4000": 1.3642420526593924e-12,
+        "seconds_1000": 0.050215118000011216,
+        "seconds_2000": 0.07408128999999519,
+        "seconds_4000": 0.1696374039999995,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 15,
+        "counties": 1,
+        "setting": "fleet_100pct",
+        "fleet": 86.65209412382677,
+        "cvar_el": 1114.8120520000004,
+        "best": 876.0173741910567,
+        "ceiling": 238.7946778089438,
+        "threshold": 23.87946778089438,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.04179558699999575,
+        "seconds_2000": 0.06989052899999137,
+        "seconds_4000": 0.16298748299999488,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 45,
+        "counties": 2,
+        "setting": "primary",
+        "fleet": 0.4535730420510056,
+        "cvar_el": 54.985636231795986,
+        "best": 54.82552303179598,
+        "ceiling": 0.16011320000000495,
+        "threshold": 0.027492818115897995,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.05471531999999968,
+        "seconds_2000": 0.1203053340000082,
+        "seconds_4000": 0.41419160399999555,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 45,
+        "counties": 2,
+        "setting": "fleet_100pct",
+        "fleet": 1.8142921682040225,
+        "cvar_el": 50.11344997723852,
+        "best": 49.44777175357133,
+        "ceiling": 0.6656782236671859,
+        "threshold": 0.06656782236671858,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.04672029900000041,
+        "seconds_2000": 0.13301007700000866,
+        "seconds_4000": 0.40371038100001044,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 34,
+        "counties": 3,
+        "setting": "primary",
+        "fleet": 2.1985171298505723,
+        "cvar_el": 115.40475311883385,
+        "best": 114.86366310707079,
+        "ceiling": 0.5410900117630604,
+        "threshold": 0.05770237655941693,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.06336021499998878,
+        "seconds_2000": 0.15656170299999417,
+        "seconds_4000": 0.46932769800000074,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 34,
+        "counties": 3,
+        "setting": "fleet_100pct",
+        "fleet": 8.79406851940229,
+        "cvar_el": 93.84716266311509,
+        "best": 92.89885463613949,
+        "ceiling": 0.9483080269755959,
+        "threshold": 0.0948308026975596,
+        "excess_1000": 0.061185937134254686,
+        "excess_2000": 0.0,
+        "excess_4000": 0.02394271844782736,
+        "seconds_1000": 0.07533037200001047,
+        "seconds_2000": 0.1825639329999973,
+        "seconds_4000": 0.6674602470000082,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 55,
+        "counties": 5,
+        "setting": "primary",
+        "fleet": 6.036438801061001,
+        "cvar_el": 392.76930079528563,
+        "best": 391.01612911400537,
+        "ceiling": 1.7531716812802642,
+        "threshold": 0.19638465039764283,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.10454192299999931,
+        "seconds_2000": 0.20348954400000707,
+        "seconds_4000": 0.5975927369999994,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 55,
+        "counties": 5,
+        "setting": "fleet_100pct",
+        "fleet": 24.145755204244004,
+        "cvar_el": 331.71011464011156,
+        "best": 328.1151694834378,
+        "ceiling": 3.5949451566737594,
+        "threshold": 0.35949451566737595,
+        "excess_1000": 0.17345229538466356,
+        "excess_2000": 0.13431628458357636,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.11796101699999895,
+        "seconds_2000": 0.3175293460000006,
+        "seconds_4000": 1.1435242840000086,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 3,
+        "counties": 8,
+        "setting": "primary",
+        "fleet": 15.966044743420676,
+        "cvar_el": 874.8812058131157,
+        "best": 873.5938784866328,
+        "ceiling": 1.2873273264829095,
+        "threshold": 0.43744060290655784,
+        "excess_1000": 0.0,
+        "excess_2000": 0.1655266161446889,
+        "excess_4000": 0.09766240757244304,
+        "seconds_1000": 0.12947648099999753,
+        "seconds_2000": 0.4576001709999957,
+        "seconds_4000": 1.3205142350000045,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 3,
+        "counties": 8,
+        "setting": "fleet_100pct",
+        "fleet": 63.864178973682705,
+        "cvar_el": 845.8427612000003,
+        "best": 754.3533190856879,
+        "ceiling": 91.4894421143124,
+        "threshold": 9.14894421143124,
+        "excess_1000": 0.8179504911049662,
+        "excess_2000": 0.0,
+        "excess_4000": 0.05368660749957144,
+        "seconds_1000": 0.14417936899999972,
+        "seconds_2000": 0.4372657999999916,
+        "seconds_4000": 1.4083948190000086,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 13,
+        "counties": 10,
+        "setting": "primary",
+        "fleet": 4.551405802061481,
+        "cvar_el": 443.1706490705351,
+        "best": 442.3591515139477,
+        "ceiling": 0.8114975565873692,
+        "threshold": 0.22158532453526755,
+        "excess_1000": 0.03858477986392472,
+        "excess_2000": 0.0,
+        "excess_4000": 0.004246631740215889,
+        "seconds_1000": 0.1515416089999917,
+        "seconds_2000": 0.30880194600000266,
+        "seconds_4000": 0.9218515109999998,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 13,
+        "counties": 10,
+        "setting": "fleet_100pct",
+        "fleet": 18.205623208245925,
+        "cvar_el": 401.6510553121228,
+        "best": 399.51660114454876,
+        "ceiling": 2.134454167574063,
+        "threshold": 0.2134454167574063,
+        "excess_1000": 0.0,
+        "excess_2000": 0.08825301501855165,
+        "excess_4000": 0.05237374470937084,
+        "seconds_1000": 0.17580275199999562,
+        "seconds_2000": 0.37085742700000424,
+        "seconds_4000": 1.3702140120000053,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 41,
+        "counties": 16,
+        "setting": "primary",
+        "fleet": 77.53493161204557,
+        "cvar_el": 6137.116145129483,
+        "best": 6133.052190622324,
+        "ceiling": 4.063954507158996,
+        "threshold": 3.0685580725647417,
+        "excess_1000": 1.890931156305669,
+        "excess_2000": 1.3412410608416394,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.3451717059999879,
+        "seconds_2000": 1.0202173569999928,
+        "seconds_4000": 3.7043919980000055,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 41,
+        "counties": 16,
+        "setting": "fleet_100pct",
+        "fleet": 310.1397264481823,
+        "cvar_el": 5372.869885984153,
+        "best": 5368.736498743639,
+        "ceiling": 4.133387240514821,
+        "threshold": 2.6864349429920766,
+        "excess_1000": 4.133387240514821,
+        "excess_2000": 4.133387240514821,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.41454952600000183,
+        "seconds_2000": 1.2223862040000029,
+        "seconds_4000": 4.468992512999989,
+        "passes": [
+          4000
+        ]
+      },
+      {
+        "roster": 59,
+        "counties": 21,
+        "setting": "primary",
+        "fleet": 70.38493036483581,
+        "cvar_el": 4119.192130518015,
+        "best": 4116.948733412245,
+        "ceiling": 2.2433971057698727,
+        "threshold": 2.0595960652590075,
+        "excess_1000": 1.0440190721055842,
+        "excess_2000": 0.0,
+        "excess_4000": 1.1425820202812247,
+        "seconds_1000": 0.5024841869999932,
+        "seconds_2000": 1.4829112700000167,
+        "seconds_4000": 2.8296136139999817,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 59,
+        "counties": 21,
+        "setting": "fleet_100pct",
+        "fleet": 281.53972145934324,
+        "cvar_el": 3646.7832530000005,
+        "best": 3487.5243758855145,
+        "ceiling": 159.25887711448604,
+        "threshold": 15.925887711448604,
+        "excess_1000": 5.70037159959611,
+        "excess_2000": 0.0,
+        "excess_4000": 2.1336923049407233,
+        "seconds_1000": 0.4730209510000236,
+        "seconds_2000": 1.3755216380000093,
+        "seconds_4000": 4.333302987999986,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 47,
+        "counties": 25,
+        "setting": "primary",
+        "fleet": 90.48049674225021,
+        "cvar_el": 7650.14787206244,
+        "best": 7650.14787206244,
+        "ceiling": 0.0,
+        "threshold": 3.8250739360312203,
+        "excess_1000": 0.0,
+        "excess_2000": 0.0,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.6197537839999825,
+        "seconds_2000": 1.6069963030000167,
+        "seconds_4000": 8.59281625700001,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 47,
+        "counties": 25,
+        "setting": "fleet_100pct",
+        "fleet": 361.92198696900084,
+        "cvar_el": 7410.394832800001,
+        "best": 7041.1979141146985,
+        "ceiling": 369.1969186853021,
+        "threshold": 36.91969186853021,
+        "excess_1000": 20.789272923535464,
+        "excess_2000": 12.552449934212746,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.6450033520000034,
+        "seconds_2000": 2.283220975000006,
+        "seconds_4000": 8.395803481999991,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 44,
+        "counties": 35,
+        "setting": "primary",
+        "fleet": 78.15669515727734,
+        "cvar_el": 4597.94358605035,
+        "best": 4597.028083103093,
+        "ceiling": 0.9155029472567549,
+        "threshold": 2.298971793025175,
+        "excess_1000": 0.5046141983029884,
+        "excess_2000": 0.23277446610063635,
+        "excess_4000": 0.0,
+        "seconds_1000": 0.883044520999988,
+        "seconds_2000": 2.651419986999997,
+        "seconds_4000": 10.984252742999985,
+        "passes": [
+          1000,
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 44,
+        "counties": 35,
+        "setting": "fleet_100pct",
+        "fleet": 312.62678062910936,
+        "cvar_el": 3676.3014179157863,
+        "best": 3670.1951000239574,
+        "ceiling": 6.106317891828894,
+        "threshold": 1.8381507089578932,
+        "excess_1000": 3.676699159765576,
+        "excess_2000": 0.5664621418877687,
+        "excess_4000": 0.0,
+        "seconds_1000": 1.4925198010000145,
+        "seconds_2000": 4.906261253999986,
+        "seconds_4000": 20.363081831000017,
+        "passes": [
+          2000,
+          4000
+        ]
+      },
+      {
+        "roster": 51,
+        "counties": 53,
+        "setting": "primary",
+        "fleet": 693.5007943886304,
+        "cvar_el": 15373.012300385015,
+        "best": 15365.892803311566,
+        "ceiling": 7.119497073448656,
+        "threshold": 7.686506150192508,
+        "excess_1000": 7.119497073448656,
+        "excess_2000": 0.0,
+        "seconds_1000": 1.868505913000007,
+        "seconds_2000": 4.766821314000026,
+        "passes": [
+          1000,
+          2000
+        ]
+      },
+      {
+        "roster": 51,
+        "counties": 53,
+        "setting": "fleet_100pct",
+        "fleet": 2774.0031775545217,
+        "cvar_el": 8449.815364200002,
+        "best": 8169.951690990821,
+        "ceiling": 279.8636732091809,
+        "threshold": 27.98636732091809,
+        "excess_1000": 18.811148746987783,
+        "excess_2000": 0.0,
+        "seconds_1000": 2.8987055120000207,
+        "seconds_2000": 9.846503319999982,
+        "passes": [
+          1000,
+          2000
+        ]
+      },
+      {
+        "roster": 24,
+        "counties": 195,
+        "setting": "primary",
+        "fleet": 42.10332092316085,
+        "cvar_el": 9611.93052856456,
+        "best": 9608.087239008353,
+        "ceiling": 3.84328955620731,
+        "threshold": 4.80596526428228,
+        "excess_1000": 1.4269396261734073,
+        "excess_2000": 0.0,
+        "seconds_1000": 9.92974948700001,
+        "seconds_2000": 36.12961264299997,
+        "passes": [
+          1000,
+          2000
+        ]
+      },
+      {
+        "roster": 24,
+        "counties": 195,
+        "setting": "fleet_100pct",
+        "fleet": 168.4132836926434,
+        "cvar_el": 9256.161705173143,
+        "best": 9248.76999740886,
+        "ceiling": 7.3917077642836375,
+        "threshold": 4.628080852586572,
+        "excess_1000": 2.8959398708666413,
+        "excess_2000": 0.0,
+        "seconds_1000": 11.906334724999965,
+        "seconds_2000": 38.151514647,
+        "passes": [
+          1000,
+          2000
+        ]
+      }
+    ]
+  },
+  "runtime": {
+    "replications_at_s_ref_2000_1000": {
+      "0": {
+        "total_seconds": 496.6785126750001,
+        "references_seconds": 313.4138996720003,
+        "extra_arms_seconds": 118.14775926600032,
+        "pipeline_seconds": 26.574501157000668,
+        "lp_seconds_small_rosters": 139.97072020900578,
+        "lp_seconds_large_rosters": 159.459298511003
+      },
+      "1": {
+        "total_seconds": 443.49295224099933,
+        "references_seconds": 292.1727090869872,
+        "extra_arms_seconds": 86.06097800499992,
+        "pipeline_seconds": 27.725574299999607,
+        "lp_seconds_small_rosters": 134.5018756070058,
+        "lp_seconds_large_rosters": 144.40714100799778
+      },
+      "2": {
+        "total_seconds": 475.9217253910001,
+        "references_seconds": 326.2520948980009,
+        "extra_arms_seconds": 82.96493102500062,
+        "pipeline_seconds": 27.85764214699975,
+        "lp_seconds_small_rosters": 143.95287145599832,
+        "lp_seconds_large_rosters": 168.16341472999738
+      },
+      "3": {
+        "total_seconds": 346.79677801100024,
+        "references_seconds": 233.99048437099918,
+        "extra_arms_seconds": 54.62280673999976,
+        "pipeline_seconds": 29.147556966000593,
+        "lp_seconds_small_rosters": 129.50780846600264,
+        "lp_seconds_large_rosters": 93.94736219100196
+      },
+      "4": {
+        "total_seconds": 415.6728695310003,
+        "references_seconds": 277.9741816480009,
+        "extra_arms_seconds": 73.23981954300052,
+        "pipeline_seconds": 29.122180500000468,
+        "lp_seconds_small_rosters": 138.86799730099847,
+        "lp_seconds_large_rosters": 126.57722496299903
+      }
+    },
+    "replications_at_s_ref_4000_1000": {
+      "0": {
+        "total_seconds": 1020.4418619139999,
+        "references_seconds": 792.2439343389979,
+        "extra_arms_seconds": 150.757271071,
+        "pipeline_seconds": 28.58204416000001,
+        "lp_seconds_small_rosters": 580.9556952240005,
+        "lp_seconds_large_rosters": 193.3869132570004
+      },
+      "1": {
+        "total_seconds": 992.3915325669999,
+        "references_seconds": 801.6744183190015,
+        "extra_arms_seconds": 107.0143455320001,
+        "pipeline_seconds": 29.136858984000014,
+        "lp_seconds_small_rosters": 584.6398690809995,
+        "lp_seconds_large_rosters": 198.6393161649993
+      }
+    },
+    "measured_small_roster_lp_ratio_4000_vs_2000": 4.248627900140624,
+    "model": "B0 per replication from the five pilot replications with small-roster LP seconds scaled by the measured ratio; a non-base rolling cell (2 fleets) = 0.5 x references + 0.6 x other stages; N+ = 1.3 x a non-base cell; wall time = CPU time / 4 workers",
+    "projection_hours": {
+      "s_ref_4000_1000_R20": 8.355964151092817,
+      "step_1_R15": 6.726319427412907,
+      "steps_1_2_R15_s_ref_1000": 2.8060401874732666
+    }
+  },
+  "shrinkage": {
+    "trigger_hours": 6.0,
+    "steps_applied": [
+      1,
+      2
+    ],
+    "result": "R = 15 in the non-base rolling cells (B0 keeps 30); S_ref = 1,000 for every roster in the rolling layout. Steps 3-5 are not needed. The SAA check's residual error at S = 1,000 is reported from its storm table (largest relative excess over the best plan, small band).",
+    "residual_saa_error_small_band_at_1000": 0.002805420411813642
+  }
+}
