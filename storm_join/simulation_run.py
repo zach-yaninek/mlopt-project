@@ -111,7 +111,7 @@ INFERENCE_DRAWS = 2000  # the real run's storm-bootstrap draws
 PSEUDO_REALIZATIONS = 200
 INFERENCE_PAIR = ("quantile", "storm_scenarios")
 S_GEN = 500  # generator draws per query roster (recorded in the configuration block; used from Day 3)
-ARMS = {"rolling": (), "fixed": ()}  # extra arms per layout: G0 joins on Day 3, the Gen-DFL arms on Day 4
+ARMS = {"rolling": ("g0",), "fixed": ("g0",)}  # extra arms per layout; the Gen-DFL arms join on Day 4
 CHUNK_MINUTES = 110
 REALIZED_TOLERANCE = 1e-9
 KEEP_MARGIN = 8
@@ -581,9 +581,47 @@ def extra_arms(block, setting, fleets, selections, arms, storm_rng=None):
     stream (keyed by its real roster and copy), such as stream 6 for the arms' shared sampling draws. It returns
     {arm: {"plans": {plan name: crews aligned with block.rows}, "training": [training-log rows], "seconds": float}},
     or {arm: {"error": message}} for an arm that failed: each arm runs in its own try/except, and a failure is
-    recorded in replication.json without discarding the other arms. No arm runs on Day 2, so it returns {}.
+    recorded in replication.json without discarding the other arms.
     """
-    return {}
+    out = {}
+    for arm in arms:
+        began = time.perf_counter()
+        try:
+            out[arm] = ARM_FUNCTIONS[arm](block, setting, fleets, selections, storm_rng)
+        except Exception as error:  # noqa: BLE001 - recorded, and the other arms keep running
+            out[arm] = {"error": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc(limit=5)}
+        else:
+            out[arm]["seconds"] = time.perf_counter() - began
+    return out
+
+
+_FITTED = {}  # per worker process (one replication): fits shared by a block's settings
+
+
+def g0_arm(block, setting, fleets, selections, storm_rng):
+    """G0, the maximum-likelihood generator: fitted once per season block on all its fitting storms, then planned
+    at every setting's fleets from the stream-6 base normals that every arm shares (plans gen_mle_el and
+    gen_mle_cvar_90)."""
+    import torch
+
+    from . import simulation_generator as sg
+
+    torch.set_num_threads(1)
+    key = ("g0", id(block))
+    fresh = key not in _FITTED
+    if fresh:
+        _FITTED[key] = sg.fit_g0(block)
+    model, standardization, info = _FITTED[key]
+    expected, risky, details = sg.generator_plans(
+        model, standardization, block, fleets, setting,
+        lambda storm_id, counties: sg.storm_normals(storm_rng(sm.GENERATOR, storm_id), S_GEN, counties))
+    training = [{"fit": "g0", "season": int(block.rows[0]["season"]), "step": info["iterations"],
+                 "nll": info["nll"]}] if fresh else []
+    return {"plans": {"gen_mle_el": expected, "gen_mle_cvar_90": risky}, "training": training,
+            "cvar_ties": float(np.mean([d.get("tied", False) for d in details])) if details else 0.0}
+
+
+ARM_FUNCTIONS = {"g0": g0_arm}
 
 
 class Stopwatch:
