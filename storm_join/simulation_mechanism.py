@@ -543,8 +543,10 @@ class Summaries:
         icc = (msb - msw) / (msb + (n0 - 1) * msw)
         w = self.fit_weights
         centered = y - (y @ w)[:, None]
-        r2 = 1 - (residual ** 2) @ w / ((centered ** 2) @ w)
-        return icc, r2
+        total = (centered ** 2) @ w
+        r2 = 1 - (residual ** 2) @ w / np.where(total > 0, total, 1.0)
+        # A table whose clipped logits are all equal has no defined ICC or R^2 (both would be round-off noise).
+        return np.where(between + within > 1e-12 * n, icc, np.nan), np.where(total > 1e-12, r2, np.nan)
 
     def binding(self, labels, fractions_of_fleet=(0.25,)):
         """Share of scored 2018-2025 storms whose realized demand exceeds each fraction of the pipeline's fleet.

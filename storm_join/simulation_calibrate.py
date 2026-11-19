@@ -16,6 +16,7 @@ frozen, committed and hashed before any method is scored on simulated data.
 
 import argparse
 import csv
+import importlib.metadata
 import json
 import math
 import multiprocessing
@@ -28,12 +29,17 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import minimize
 from scipy.stats import norm, spearmanr
+from threadpoolctl import threadpool_limits
 
 from . import regression, rolling_evaluation, simulation_mechanism as sm
 from .regression import CANDIDATE_FEATURES, RESULTS, capped_excess, exclusion_reason, storm_weights
 
 SIMULATION_RESULTS = RESULTS / "simulation"
 PLAN = Path(__file__).resolve().parent / "simulation_plan.md"
+REPO = Path(__file__).resolve().parents[1]
+GUARDED = ("storm_join/simulation_calibrate.py", "storm_join/simulation_mechanism.py", "storm_join/simulation_run.py",
+           "storm_join/simulation_dispatch.py")
+PACKAGES = ("numpy", "scipy", "scikit-learn", "threadpoolctl")
 TABLES = 10
 STEPS = np.array([0.5, 0.3, 0.3, 1.0, 0.5])  # (beta0, log lambda, log tau, logit rho, gamma0)
 STARTS = {"a": {"lam": 1.0, "tau": 2.5, "rho": 0.3, "gamma0": -1.5},
@@ -199,6 +205,19 @@ def tail_cell_parameters(base, weak_share, pi_s, pi_u, nu):
                    nu=nu)
 
 
+def surprise_created_share(real, mechanism, variates):
+    """Share of simulated weak-and-half-out rows that surprise surges create: weak rows at least half out that fall
+    below half out with the surprise surges off (pi_U = 0) on the same variates."""
+    d = real.drivers
+
+    def weak_half_out(m):
+        labels = sm.labels_from_fractions(sm.fractions(m, d, variates), d.customers)
+        return d.weak & (labels / d.customers >= 0.5)
+
+    hit = weak_half_out(mechanism)
+    return float((hit & ~weak_half_out(replace(mechanism, pi_u=0.0))).sum() / hit.sum()) if hit.any() else float("nan")
+
+
 def mean_fraction(real, mechanism, variates):
     return float(sm.fractions(mechanism, real.drivers, variates).mean())
 
@@ -229,19 +248,21 @@ def copula_objective(theta, x1, u, storm, storms):
     a, b, r = theta[:p], theta[p:2 * p], theta[2 * p]
     mu, log_sigma = x1 @ a, x1 @ b
     sigma, rho = np.exp(log_sigma), float(sm.logistic(r))
+    log_one_minus_rho = -float(np.logaddexp(0.0, r))  # log(1 - sigmoid(r)), stable for large r
+    inverse = 1.0 + math.exp(min(r, 700.0))  # 1 / (1 - rho)
     z = (u - mu) / sigma
     n = np.bincount(storm, minlength=storms).astype(float)
     s1, s2 = np.bincount(storm, z, storms), np.bincount(storm, z * z, storms)
     c = rho / (1 + (n - 1) * rho)
-    quadratic = (s2 - c * s1 ** 2) / (1 - rho)
-    log_det = (n - 1) * math.log(1 - rho) + np.log(1 + (n - 1) * rho)
+    quadratic = (s2 - c * s1 ** 2) * inverse
+    log_det = (n - 1) * log_one_minus_rho + np.log(1 + (n - 1) * rho)
     log_density = -0.5 * (n * math.log(2 * math.pi) + 2 * np.bincount(storm, log_sigma, storms) + log_det + quadratic)
     weight = 1.0 / (storms * n)
     value = -float(weight @ log_density)
-    d_mu = (z - c[storm] * s1[storm]) / (sigma * (1 - rho))
-    d_log_sigma = -1 + (z * z - c[storm] * s1[storm] * z) / (1 - rho)
-    d_quadratic = (-(s1 ** 2) / (1 + (n - 1) * rho) ** 2 * (1 - rho) + (s2 - c * s1 ** 2)) / (1 - rho) ** 2
-    d_rho = -0.5 * (-(n - 1) / (1 - rho) + (n - 1) / (1 + (n - 1) * rho) + d_quadratic)
+    d_mu = (z - c[storm] * s1[storm]) * inverse / sigma
+    d_log_sigma = -1 + (z * z - c[storm] * s1[storm] * z) * inverse
+    d_quadratic = -(s1 ** 2) / (1 + (n - 1) * rho) ** 2 * inverse + (s2 - c * s1 ** 2) * inverse ** 2
+    d_rho = -0.5 * (-(n - 1) * inverse + (n - 1) / (1 + (n - 1) * rho) + d_quadratic)
     row_weight = weight[storm]
     gradient = np.concatenate([-(x1.T @ (row_weight * d_mu)), -(x1.T @ (row_weight * d_log_sigma)),
                                [-float(weight @ d_rho) * rho * (1 - rho)]])
@@ -341,11 +362,11 @@ def forecast_checks(storms_path, forecasts_path, setting="primary"):
         candidate = np.array([float(row["candidate_fraction"]) for row in items])
         log_ratio.append(math.log((current @ served / 1000 + 1) / (observed.sum() / 1000 + 1)))
         realized = observed / served
-        pooled_forecast.extend(candidate)
-        pooled_realized.extend(realized)
         if len(items) >= 3 and np.ptp(realized) > 0 and np.ptp(candidate) > 0:
             rank.append(float(spearmanr(candidate, realized).statistic))
             sizes.append(len(items))
+            pooled_forecast.extend(candidate)
+            pooled_realized.extend(realized)
     return {
         "binding_25_pipeline": binding,
         "storm_total_male": float(np.mean(np.abs(log_ratio))),
@@ -362,6 +383,12 @@ def check_run(job):
     replication, mechanism_dict, folder = job
     from . import simulation_run
 
+    refuse_censored_switch(RuntimeError)  # an Exception, so pool.map propagates it
+    with threadpool_limits(limits=1):
+        return _check_run(replication, mechanism_dict, folder, simulation_run)
+
+
+def _check_run(replication, mechanism_dict, folder, simulation_run):
     real = Real()
     mechanism = sm.Mechanism.from_dict(mechanism_dict)
     layout = sm.make_layout(real.rows, "rolling", sm.stream_rng(sm.PILOT_SEED, replication, sm.LAYOUT))
@@ -398,12 +425,26 @@ def within(path, folder):
     return path == folder or folder in path.parents
 
 
-def commit():
-    try:
-        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
-                              cwd=Path(__file__).resolve().parent).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
+def provenance():
+    """HEAD, the calibration sources' SHA-256 and package versions. It refuses a tree whose storm_join code differs
+    from HEAD, so the frozen file can always be reproduced from its recorded commit."""
+    def git(*args):
+        return subprocess.run(["git", "--no-optional-locks", *args], cwd=REPO, capture_output=True, text=True,
+                              check=True).stdout
+
+    dirty = (git("status", "--porcelain", "--untracked-files=all", "--", *GUARDED)
+             + git("status", "--porcelain", "--untracked-files=no", "--", "storm_join/*.py"))
+    if dirty.strip():
+        raise SystemExit(f"Calibrate from a clean checkout of committed code; these files differ from HEAD:\n{dirty}")
+    return {"commit": git("rev-parse", "HEAD").strip(),
+            "sources_sha256": {path: regression.sha256(REPO / path) for path in GUARDED},
+            "packages": {name: importlib.metadata.version(name) for name in PACKAGES},
+            "blas_threads": 1}
+
+
+def refuse_censored_switch(error=SystemExit):
+    if regression.EXCLUDE_CENSORED:
+        raise error("Unset STORM_JOIN_EXCLUDE_CENSORED: the calibration uses the plan's 1,589 eligible rows")
 
 
 def calibrate(real, log=print):
@@ -452,6 +493,7 @@ def cells(real, base, variates):
         values = simulated_summaries(real, mechanism, variates)
         marginals[name] = {key: float(np.mean(value)) for key, value in values.items()}
         marginals[name]["mean_fraction"] = mean_fraction(real, mechanism, resolve)
+        marginals[name]["surprise_created_share"] = surprise_created_share(real, mechanism, variates)
     return mechanisms, marginals, {"rho_minus": rho_minus, "rho_plus": rho_plus,
                                    "r_plus_runs": base.rho <= R_PLUS_LIMIT}, targets
 
@@ -465,8 +507,22 @@ def main():
     output = args.output_dir.resolve()
     if within(output, RESULTS.resolve()) and not within(output, SIMULATION_RESULTS.resolve()):
         raise SystemExit(f"Calibration writes to {SIMULATION_RESULTS} or outside storm_join/results")
+    refuse_censored_switch()
+    source = provenance() if within(output, SIMULATION_RESULTS.resolve()) else {"commit": None, "uncommitted": True}
     output.mkdir(parents=True, exist_ok=True)
     began = time.time()
+    with threadpool_limits(limits=1):
+        payload = compute(args)
+    if source.get("sources_sha256") and provenance()["sources_sha256"] != source["sources_sha256"]:
+        raise SystemExit("A calibration source changed during the run; nothing was written")
+    payload = {"plan": "storm_join/simulation_plan.md", "plan_sha256": regression.sha256(PLAN), **source, **payload,
+               "seconds": time.time() - began}
+    write_outputs(output, payload)
+    print(f"wrote {output / 'calibration.json'} ({time.time() - began:.0f} s)")
+
+
+def compute(args):
+    """Every calibration result except provenance and timing."""
     real = Real()
     base, search_record, targets, variates = calibrate(real)
     values = simulated_summaries(real, base, variates, checks=True)
@@ -493,11 +549,9 @@ def main():
         checks["spearman_storms"] = {"real": real_checks["spearman_storms"],
                                      "runs": [run["spearman_storms"] for run in runs]}
         checks["seconds_per_run"] = [run["seconds"] for run in runs]
-    payload = {
-        "plan": "storm_join/simulation_plan.md",
-        "plan_sha256": regression.sha256(PLAN),
-        "commit": commit(),
+    return {
         "inputs": {"table_sha256": regression.sha256(real.table), "features_sha256": regression.sha256(real.features)},
+        "eligible_rows": int(real.eligible.sum()),
         "seeds": {"main": sm.ROOT_SEED, "pilot": sm.PILOT_SEED, "calibration": sm.CALIBRATION_SEED,
                   "calibration_keys": {"search": SEARCH_KEY, "resolve": RESOLVE_KEY, "icc": ICC_KEY,
                                        "censoring": CENSORING_KEY}},
@@ -507,22 +561,26 @@ def main():
         "search": search_record,
         "base": base.to_dict(),
         "targets": table,
+        "surprise_created_share": marginals["B0"]["surprise_created_share"],
         "pipeline_checks": checks,
         "cells": {name: mechanism.to_dict() for name, mechanism in mechanisms.items()},
         "cell_marginals": marginals,
         "beta0_resolve_targets": level_targets,
         "rho_levels": {**rho_levels, "simulated_icc": icc},
         "in_family": {**family.to_dict(), "fit": family_fit, "censoring": censoring},
-        "seconds": time.time() - began,
     }
+
+
+def write_outputs(output, payload):
     (output / "calibration.json").write_text(json.dumps(payload, indent=2) + "\n")
+    checks = payload["pipeline_checks"]
     with (output / "calibration_targets.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["summary", "role", "real", "simulated_mean", "simulated_sd", "band_5", "band_95", "status"])
-        for name, row in {**table, **{k: v for k, v in checks.items() if isinstance(v, dict) and "mean" in v}}.items():
+        rows = {**payload["targets"], **{k: v for k, v in checks.items() if isinstance(v, dict) and "mean" in v}}
+        for name, row in rows.items():
             writer.writerow([name, row["role"], row["real"], row["mean"], row["sd"], row["band"][0], row["band"][1],
                              row["status"]])
-    print(f"wrote {output / 'calibration.json'} ({time.time() - began:.0f} s)")
 
 
 if __name__ == "__main__":

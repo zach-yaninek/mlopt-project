@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 from scipy.stats import multivariate_normal
 
+from conftest import FIELDS
 from storm_join import allocation_backtest, regression, simulation_calibrate as sc, simulation_mechanism as sm
 from storm_join.simulation_dispatch import fast_expected_loss_dispatch
 
@@ -78,6 +79,10 @@ def test_surges_are_coupled_monotonically(real, base):
     hit_base = sm.fractions(replace(big, pi_u=0.05), real.drivers, variates) > 0.999
     hit_more = sm.fractions(replace(big, pi_u=0.15), real.drivers, variates) > 0.999
     assert hit_base.any() and np.all(hit_more[hit_base]) and hit_more.sum() > hit_base.sum()
+    wide = replace(base, delta_s=40.0, tau=0.0, gamma0=-60.0, pi_u=0.0)
+    low = sm.fractions(replace(wide, pi_s=0.05), real.drivers, variates) > 0.999
+    high = sm.fractions(replace(wide, pi_s=0.20), real.drivers, variates) > 0.999
+    assert low.any() and np.all(high[low]) and high.sum() > low.sum()
 
 
 def test_tail_cells_hold_noise_mean_and_variance(real, base):
@@ -111,15 +116,18 @@ def test_storm_draws_are_shared_across_cells(real, base):
     half = sm.make_layout(real.rows, "rolling", sm.stream_rng(root, replication, sm.LAYOUT),
                           halving_rng=sm.stream_rng(root, replication, sm.LAYOUT, sm.HALVING))
     double = sm.make_layout(real.rows, "rolling", sm.stream_rng(root, replication, sm.LAYOUT), twins=True)
-    found = {}
+    found, scoring = {}, {}
     for name, current in (("B0", layout), ("N-", half), ("N+", double)):
         _, drivers = layout_drivers(real, current)
         labels = sm.draw_labels(base, drivers, root, replication, [e.roster for e in current],
                                 [e.copy for e in current])
         found[name] = {(e.roster, e.copy): labels[drivers.rows_of(p)] for p, e in enumerate(current)}
+        scoring[name] = {(e.roster, e.copy): sm.sample_storm(base, drivers, p, 50, sm.storm_rng(
+            root, replication, sm.SCORING, e.roster, e.copy)) for p, e in enumerate(current)}
     for name in ("N-", "N+"):
         shared = [key for key in found[name] if key in found["B0"]]
         assert shared and all(np.array_equal(found[name][key], found["B0"][key]) for key in shared)
+        assert all(np.array_equal(scoring[name][key], scoring["B0"][key]) for key in shared)
     twins = [key for key in found["N+"] if key[1] == 1]
     assert twins and any(not np.array_equal(found["N+"][(r, 1)], found["N+"][(r, 0)]) for r, _ in twins)
 
@@ -135,17 +143,36 @@ def test_permuted_table_reads_and_every_row_is_eligible(real, base, tmp_path):
     sm.write_features(tmp_path / "f.csv", rows)
     read = regression.read_table(tmp_path / "t.csv", tmp_path / "f.csv")
     assert len(read) == len(real.rows) and all(regression.exclusion_reason(row) is None for row in read)
-    assert list(read[0])[:61] == sm.table_fields()
+    assert sm.table_fields() == FIELDS and len(FIELDS) == 61
+    assert list(read[0])[:61] == FIELDS
     ids = [e.storm_id for e in layout]
     assert len(set(ids)) == len(ids) == 68
     decisions = {(row["storm_id"], row["decision_issued_utc"]) for row in read}
     assert len(decisions) == len(ids)
     real_counts = Counter(int(row["season"]) for row in {r["storm_id"]: r for r in real.rows}.values())
     assert Counter(e.season for e in layout) == real_counts
-    for year in sm.TEST_SEASONS:
-        fit = [row for row in read if int(row["season"]) < year]
-        rosters = allocation_backtest.group_rosters(read, {year})
-        allocation_backtest.forecast_design(fit, rosters)  # the chronology guard holds for every season block
+    assert_season_blocks(read, range(min(sm.TEST_SEASONS) - 1, max(sm.TEST_SEASONS) + 1))
+
+
+def assert_season_blocks(rows, years):
+    """group_rosters and forecast_design's chronology guard pass for every query season block."""
+    for year in years:
+        fit = [row for row in rows if int(row["season"]) < year]
+        allocation_backtest.forecast_design(fit, allocation_backtest.group_rosters(rows, {year}))
+
+
+def test_season_blocks_in_every_layout(real):
+    rng = lambda: sm.stream_rng(13, 4, sm.LAYOUT)  # noqa: E731
+    layouts = {
+        "rolling": (sm.make_layout(real.rows, "rolling", rng()), range(2017, 2026)),
+        "N-": (sm.make_layout(real.rows, "rolling", rng(), halving_rng=sm.stream_rng(13, 4, sm.LAYOUT, sm.HALVING)),
+               range(2017, 2026)),
+        "N+": (sm.make_layout(real.rows, "rolling", rng(), twins=True), range(2017, 2026)),
+        "fixed": (sm.make_layout(real.rows, "fixed", rng()), (2022, 2023)),
+    }
+    for layout, years in layouts.values():
+        rows = sm.simulated_rows(real.rows, layout, np.zeros(len(sm.layout_rows(real.rows, layout)[0]), dtype=int))
+        assert_season_blocks(rows, years)
 
 
 def test_twins_halving_and_fixed_sizes(real):
@@ -234,3 +261,22 @@ def test_copula_likelihood_and_gradient():
                     - sc.copula_objective(theta - e, x1, u, np.zeros(n, dtype=int), 1)[0]) / 2e-6
                    for e in np.eye(9) * 1e-6]
         assert np.max(np.abs(np.array(numeric) - gradient)) < 1e-6
+
+
+def test_constant_tables_have_no_icc_or_r2(real):
+    values = real.simulated_summaries.evaluate(np.zeros((1, len(real.rows))))
+    assert np.isnan(values["icc"][0]) and np.isnan(values["r2"][0])
+
+
+def test_copula_objective_is_finite_at_extreme_correlation():
+    x1 = np.column_stack([np.ones(5), np.arange(5.0)])
+    theta = np.r_[0.0, 0.1, -0.5, 0.0, 40.0]
+    value, gradient = sc.copula_objective(theta, x1, np.linspace(-1, 1, 5), np.zeros(5, dtype=int), 1)
+    assert np.isfinite(value) and np.all(np.isfinite(gradient))
+
+
+def test_surprise_created_share(real, base):
+    variates = real.variates(8, 20)
+    share = sc.surprise_created_share(real, base, variates)
+    assert 0 < share < 1
+    assert sc.surprise_created_share(real, replace(base, pi_u=0.0), variates) == 0
