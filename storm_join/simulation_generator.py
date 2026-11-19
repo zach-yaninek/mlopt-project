@@ -51,6 +51,7 @@ from .regression import Design, capped_excess, exclusion_reason, exposure_array,
 from .risk_allocation import cvar, mean_cvar_allocation, scenario_losses
 from .rolling_evaluation import all_settings, tie_broken
 from .simulation_dispatch import fast_expected_loss_dispatch
+from .simulation_mechanism import GENERATOR as GENERATOR_STREAM
 
 FLOOR = 1e-4
 S_GEN = 500
@@ -223,7 +224,6 @@ def generator_plans(model, standardization, block, budgets, setting, normals_of,
 # Day 4: the fixed-layout arms (G0-80, G2-s, G2-r, G1, G0q, G2-p), quantile_fleet and the gradient probe
 # ---------------------------------------------------------------------------------------------------------------
 
-GENERATOR_STREAM = 6  # simulation_mechanism.GENERATOR: the per-storm sampling draws every arm plans on
 TRAINING_SAMPLES = 200  # reparameterized samples per storm and step (Gen-DFL's 200)
 TRAINING_SHARE = 0.8  # the fixed random share of the fitting storms (whole storms) the decision-focused arms train on
 LEARNING_RATE = 0.01
