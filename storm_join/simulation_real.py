@@ -232,7 +232,7 @@ def run_season(job):
         scored = rolling_evaluation.storm_losses(block, setting, item.budgets, plans)
         for mine, theirs in zip(scored, item.results, strict=True):  # the pipeline's own losses are unchanged
             for name in (*rolling_evaluation.POLICIES, "oracle"):
-                if abs(mine[f"{name}_loss"] - theirs[f"{name}_loss"]) > TOLERANCE * max(1.0, abs(theirs[f"{name}_loss"])):
+                if loss_difference(mine[f"{name}_loss"], theirs[f"{name}_loss"]) > TOLERANCE:
                     raise AssertionError(f"{name}'s loss of {mine['storm_id']} changed when the arms were scored")
         out["settings"][setting.name] = [run.plain(row) for row in scored]
         seconds[f"arms_{setting.name}"] = time.perf_counter() - began
@@ -310,6 +310,16 @@ def setting_scores(storm_rows, policies, rng):
     return summary
 
 
+def loss_difference(mine, theirs):
+    """The relative difference between two storm losses; a storm without scored counties has no loss (None, or an
+    empty cell in rolling_storms.csv), which matches only another missing loss."""
+    missing = [value is None or value == "" for value in (mine, theirs)]
+    if any(missing):
+        return 0.0 if all(missing) else math.inf
+    mine, theirs = float(mine), float(theirs)
+    return abs(mine - theirs) / max(1.0, abs(theirs))
+
+
 def saved_losses():
     with SAVED_STORMS.open(newline="") as stream:
         return {(row["setting"], row["storm_id"]): row for row in csv.DictReader(stream)}
@@ -330,8 +340,7 @@ def assemble(finished, frozen, plan, seasons, smoke):
             for row in rows:
                 reference = stored[(setting, row["storm_id"])]
                 for name in (*rolling_evaluation.POLICIES, "oracle"):
-                    theirs = float(reference[f"{name}_loss"])
-                    worst = max(worst, abs(row[f"{name}_loss"] - theirs) / max(1.0, abs(theirs)))
+                    worst = max(worst, loss_difference(row[f"{name}_loss"], reference[f"{name}_loss"]))
     if mismatched or worst > TOLERANCE:
         raise SystemExit(f"The captured pipeline does not reproduce the saved run (selections differ in "
                          f"{mismatched}; largest relative loss difference {worst:.3g})")

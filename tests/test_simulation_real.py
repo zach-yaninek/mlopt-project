@@ -157,3 +157,13 @@ def test_one_season_end_to_end(table):
     assert {("g0", "primary"), ("g2s", "fleet_100pct"), ("g1", "primary"), ("quantile_fleet", "primary")} <= fits
     assert payload["selections"]["ridge"] and payload["seconds"]["pipeline"] > 0
     json.dumps(payload)  # the worker's payload crosses a process boundary as plain data
+
+
+def test_storms_without_scored_counties_have_matching_missing_losses():
+    assert real.loss_difference(None, None) == 0.0 and real.loss_difference(None, "") == 0.0
+    assert real.loss_difference(None, 3.0) == float("inf") and real.loss_difference(2.0, "") == float("inf")
+    assert real.loss_difference(10.0, "10.0") == 0.0
+    assert real.loss_difference(10.0, 10.5) == pytest.approx(0.5 / 10.5)
+    # The real table has one test storm without scored counties: its saved losses are empty cells.
+    unscored = [row for row in real.saved_losses().values() if row["scored_counties"] == "0"]
+    assert unscored and all(row["quantile_loss"] == "" for row in unscored)
