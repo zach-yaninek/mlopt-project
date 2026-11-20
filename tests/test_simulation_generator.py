@@ -2,6 +2,7 @@
 end-to-end run of every fixed-layout arm on a tiny block)."""
 
 import csv
+import json
 import math
 import zlib
 
@@ -390,3 +391,105 @@ def test_every_fixed_layout_arm_runs_on_a_tiny_block(table):
     assert len(probe["rows"]) == len(state.training) and probe["summary"]["storms"] == len(state.training)
     for name in ("g2s", "g2r", "g2s_alpha_1"):
         assert 0 <= probe["summary"][name]["zero_share"] <= 1
+
+
+# --- The fixed-layout harness: every arm wired through run_replication --------------------------------------------
+
+@pytest.fixture(scope="module")
+def fixed_source(tmp_path_factory):
+    """A synthetic table whose 65 rosters fill the fixed layout's slots (6 storms per season, 5 in 2025: 36 training
+    storms in 2015-2020, 14 validation and 15 test storms), read as the real table is."""
+    from storm_join import simulation_run as run
+
+    first = synthetic_rows(seed=5, storms_per_season=3, counties_per_storm=3)
+    second = synthetic_rows(seed=6, storms_per_season=3, counties_per_storm=3)
+    for row in second:  # storms AL04-AL06 of each season
+        number = int(row["storm_id"][2:4]) + 3
+        row.update(storm_id=f"AL{number:02d}{row['season']}", storm_name=f"S{number}")
+    rows = [row for row in first + second if row["storm_id"] != "AL062025"]
+    folder = tmp_path_factory.mktemp("fixed_layout")
+    table = folder / "county_storm.csv"
+    with table.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    with table.open(newline="") as stream:
+        written = list(csv.DictReader(stream))
+    return run.load_source(table, write_candidate_features(folder / "candidate_features.csv", written))
+
+
+def test_harness_constants_mirror_the_generator():
+    from storm_join import simulation_pilot as pilot, simulation_run as run
+
+    assert run.FIXED_ARMS == tuple(sg.ARM_RUNNERS) and set(run.FIXED_ARMS) == set(sg.ARM_PLANS)
+    assert pilot.ARM_ORDER == run.ARMS["fixed"] and pilot.FINETUNED_ARMS == run.FINETUNED
+    assert run.PLAN_NAMES["g0"] == run.G0_PLANS and not set(run.G0_PLANS) & {
+        name for names in sg.ARM_PLANS.values() for name in names}
+
+
+def test_fixed_layout_harness_scores_every_arm_at_its_fleets(fixed_source, tmp_path):
+    """One shortened fixed-layout replication with every arm (G2-s at the 25% fleet included): each arm's plans are
+    scored exactly at its fleets, the training log holds every fit, runtime.json the per-fit and per-storm timing
+    records, replication.json no wall-clock value, and the aggregates follow the per-setting policies."""
+    from storm_join import simulation_mechanism as sm, simulation_run as run
+
+    mechanism = sm.Mechanism(beta0=2.0, lam=1.0, tau=1.5, rho=0.6, gamma0=-1.5, slopes=(0.13, 1.9, 0.005, 1.1, -0.43))
+    cell = run.Cell("B0", "fixed", mechanism, run.FIXED_FLEETS, 1)
+    arms = {arm: fleets["B0"] for arm, fleets in run.arm_fleets([cell], run.ARMS["fixed"], g2s_25=True).items()}
+    draws = run.Draws(planning=300, validation=300, scoring=200, s_ref_small=100, s_ref_large=100, s_ref_limit=6,
+                      pseudo=50, inference=200)
+    shorten = {"training_samples": 40, "contrastive_steps": 2, "task_steps": 2, "true_fit_draws": 10,
+               "true_target_draws": 50}
+    betas = {"g1": 1.0, "g2s": 1.0, "g2r": 10.0, "g2p": 1.0}
+    record = run.run_replication(cell, 0, 11, tmp_path, "hash", fixed_source, draws=draws, arms=arms, betas=betas,
+                                 s_gen=40, arm_settings=shorten)
+    assert record["arms"]["failed"] == {} and record["arms"]["run"] == list(run.ARMS["fixed"])
+    assert len(record["scored_storms"]) == 15
+    for setting in run.FIXED_FLEETS:
+        extra = [name for arm in run.ARMS["fixed"] if setting in arms[arm] for name in run.plan_names(arm)]
+        assert record["policies"][setting] == [*rolling_evaluation.POLICIES, *extra, "EL*", "CV*", "oracle"]
+    assert "gendfl_scen_cvar_90" in record["policies"]["primary"]  # G2-s at 25% with --g2s-25
+    assert "gendfl_true_cvar_90" not in record["policies"]["primary"]  # the perfect-proxy pair at 50% and 100% only
+    folder = run.replication_folder(tmp_path, cell, 0)
+    storms = run.read_gzip_csv(folder / "storms.csv.gz")
+    assert len(storms) == 15 * sum(len(policies) for policies in record["policies"].values())
+
+    training = run.read_gzip_csv(folder / "training.csv.gz")
+    fitted = {(row["arm"], row["setting"]) for row in training if row["training_loss"]}
+    assert fitted == {(arm, setting) for arm in ("g2s", "g2r", "g1", "g2p") for setting in arms[arm]}
+    assert sorted(row["arm"] for row in training if not row["training_loss"] and not row["holdout_loss"]) == \
+        ["g0", "g0_80", "g0q"]  # one maximum-likelihood row each
+    assert not any("seconds" in name for name in training[0])
+    assert "seconds" not in (folder / "replication.json").read_text()
+    fits = {(fit["arm"], fit["setting"]): fit for fit in record["arms"]["fits"]}
+    assert all(fits[(arm, setting)]["beta"] == betas[arm] and fits[(arm, setting)]["start_holdout"] is not None
+               for arm in ("g2s", "g2r", "g1", "g2p") for setting in arms[arm])
+
+    runtime = json.loads((folder / "runtime.json").read_text())
+    timing = runtime["arm_timing"]
+    plans = [entry for entry in timing if entry["kind"] == "plan"]
+    assert {entry["scenarios"] for entry in plans} == {40}
+    assert sorted((entry["arm"], entry["setting"]) for entry in plans) == sorted(
+        (arm, setting) for arm in run.ARMS["fixed"] if arm != "quantile_fleet" for setting in arms[arm]
+        for _ in range(15))
+    finetunes = [entry for entry in timing if entry["kind"] == "finetune"]
+    assert sorted((entry["arm"], entry["setting"]) for entry in finetunes) == sorted(
+        (arm, setting) for arm in ("g2s", "g2r", "g1", "g2p") for setting in arms[arm])
+    assert all(entry["scenarios"] == 40 and entry["seconds"] >= 0 for entry in finetunes)
+    assert {"plan", "fit", "finetune", "forecasts", "proxy", "true_draws", "problems", "call"} <= \
+        {entry["kind"] for entry in timing}
+    assert {entry["fit"] for entry in timing if entry["kind"] == "fit"} == {"g0", "g0_80", "g0q", "quantile_fleet"}
+    assert set(runtime["arms_seconds"]) == set(run.ARMS["fixed"]) and runtime["arm_failures"] == []
+
+    run.aggregate(tmp_path)
+    rows = run.read_gzip_csv(tmp_path / "replications.csv.gz")
+    assert {(row["setting"], row["policy"]) for row in rows} == {
+        (setting, policy) for setting in run.FIXED_FLEETS for policy in record["policies"][setting]}
+    assert len(run.read_gzip_csv(tmp_path / "gendfl_training.csv.gz")) == len(training)
+
+    # Test 12 for the fine-tuned arms: the same replication again gives byte-identical outputs.
+    run.run_replication(cell, 0, 11, tmp_path / "again", "hash", fixed_source, draws=draws, arms=arms, betas=betas,
+                        s_gen=40, arm_settings=shorten)
+    again = run.replication_folder(tmp_path / "again", cell, 0)
+    for name in ("storms.csv.gz", "replication.json", "training.csv.gz"):
+        assert (folder / name).read_bytes() == (again / name).read_bytes(), name

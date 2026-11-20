@@ -125,6 +125,7 @@ PSEUDO_REALIZATIONS = 200
 INFERENCE_PAIR = ("quantile", "storm_scenarios")
 S_GEN = 500  # generator draws per query roster (recorded in the configuration block)
 S_GEN_STEP_4 = 250  # shrinkage step 4
+STEP_2_S_REF = 1000  # shrinkage step 2: S_ref for every roster
 G0_PLANS = ("gen_mle_el", "gen_mle_cvar_90")
 FIXED_ARMS = ("g0_80", "g2s", "g2r", "g1", "g0q", "g2p", "quantile_fleet")  # simulation_generator.ARM_RUNNERS
 ARMS = {"rolling": ("g0",), "fixed": ("g0", *FIXED_ARMS)}  # every extra arm of each layout, in run order
@@ -802,7 +803,8 @@ def timing_records(arm, season, setting, result, events, seconds, samples=None):
             if event["depth"] == 0:  # built inside the fine-tuning's own timer
                 inside += event["inclusive"]
         else:
-            record.update(kind="shared", fit=":".join(str(part) for part in (key if isinstance(key, tuple) else (key,))))
+            parts = key if isinstance(key, tuple) else (key,)
+            record.update(kind="shared", fit=":".join(str(part) for part in parts))
         records.append(record)
     for fit in result.get("fits", ()):
         if fit.get("seconds") is None:
@@ -972,17 +974,27 @@ def scenario_diagnostics(raw):
                 for row in csv.DictReader(stream)}
 
 
-def run_replication(cell, replication, root, output_dir, config_hash="", source=None, seasons=None, draws=DRAWS):
-    """Simulate, run the patched pipeline, compute the extra arms, references and scores, and write the outputs.
+@dataclass
+class Prepared:
+    """A replication up to its extra arms (``prepare_replication``)."""
 
-    ``seasons`` overrides the test seasons (rolling: 2018-2025; fixed: 2023) and ``draws`` the draw counts, both for
-    tests only. Returns the replication record (replication.json).
-    """
-    if regression.EXCLUDE_CENSORED:
-        raise SystemExit("Simulation replications run with STORM_JOIN_EXCLUDE_CENSORED unset")
-    watch = Stopwatch()
-    source = source or load_source()
-    folder = replication_folder(output_dir, cell, replication)
+    simulated: Simulated
+    table: Path
+    features: Path
+    raw: Path
+    seeds: dict
+    summary: dict
+    groups: list
+    settings: list
+
+
+def prepare_replication(cell, replication, root, folder, source, seasons=None, watch=None):
+    """A replication's layout and labels, its simulated table, features file and truth sidecar, and the patched
+    pipeline with the capture, all in ``folder`` (stale inputs and raw outputs are removed first). run_replication
+    and the Gen-DFL pilot both start here, so the pilot's replications are built exactly as the harness builds them.
+    ``seasons`` overrides the test seasons (rolling: 2018-2025; fixed: 2023), for tests only."""
+    watch = watch or Stopwatch()
+    folder = Path(folder)
     for stale in (folder / "inputs", folder / "rolling"):
         if stale.exists():
             shutil.rmtree(stale)
@@ -1003,44 +1015,120 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
     if ([int(block.rows[0]["season"]) for block, _ in groups] != summary["test_seasons"]
             or any([item.setting.name for item in items] != expected for _, items in groups)):
         raise AssertionError("The capture must hold every policy for every test season and setting")
-    settings = [item.setting for item in groups[0][1]]
-    diagnostics = scenario_diagnostics(raw)
+    return Prepared(simulated, table, features, raw, seeds, summary, groups, [item.setting for item in groups[0][1]])
 
-    arms = {"requested": list(ARMS[cell.layout]), "run": [], "failed": {}}
-    training, arm_seconds = [], {}
+
+def storm_generators(simulated, root, replication):
+    """``storm_rng(stream, storm_id)``: a storm's generator for a per-storm stream, keyed by its real roster and copy
+    (stream 6 gives the planning draws every generator arm shares)."""
     position_of = {entry.storm_id: position for position, entry in enumerate(simulated.layout)}
 
-    def storm_generator(stream, storm_id):
+    def storm_rng(stream, storm_id):
         entry = simulated.layout[position_of[storm_id]]
         return sm.storm_rng(root, replication, stream, entry.roster, entry.copy)
 
+    return storm_rng
+
+
+def arm_context(cell, simulated, table, features, root, replication, arm_fleets, s_gen=S_GEN, **overrides):
+    """The fixed-layout arms' simulation_generator.ArmContext for one replication, built once per replication.
+
+    rows: the simulated table as the pipeline read it (``regression.read_table(table, features)``); stream 5's
+    generator (keyed by the replication only), whose first draw is the torch seed every fit derives its generators
+    from and which then draws the 80/20 split; the per-storm generators (``storm_generators``); in cells B0, TC and F+
+    the true-law sampler of the perfect-proxy pair (None elsewhere), which draws whole customers out of a fitting
+    storm from stream 2 keyed by its real roster and copy, with the columns in the storm's table-row order; the
+    fleets each arm runs at; and S_gen. ``overrides`` shorten the arms for tests."""
+    from . import simulation_generator as sg
+
+    rows = regression.read_table(table, features)
+    training = sm.stream_rng(root, replication, sm.TRAINING)
+    torch_seed = int(training.integers(2**63 - 1))
+    true_sampler = None
+    if cell.name in PERFECT_PROXY_CELLS:
+        position_of = {entry.storm_id: position for position, entry in enumerate(simulated.layout)}
+        fips = [row["fips_code"] for row in simulated.rows]
+        table_rows = {}
+        for row in rows:  # each storm's counties in the table's row order (every simulated row is eligible)
+            table_rows.setdefault(row["storm_id"], []).append(row["fips_code"])
+
+        def true_sampler(storm_id, size):
+            position = position_of[storm_id]
+            entry = simulated.layout[position]
+            local = simulated.drivers.rows_of(position)
+            column = {fips[row]: k for k, row in enumerate(local)}
+            order = np.array([column[code] for code in table_rows[storm_id]])
+            rng = sm.storm_rng(root, replication, sm.REFERENCE, entry.roster, entry.copy)
+            fractions = sm.sample_storm(cell.mechanism_of(entry.season), simulated.drivers, position, size, rng)
+            return sm.labels_from_fractions(fractions[:, order], simulated.drivers.customers[local][order])
+
+    return sg.ArmContext(rows=rows, split_rng=training, torch_seed=torch_seed,
+                         storm_rng=storm_generators(simulated, root, replication), true_sampler=true_sampler,
+                         arm_fleets={arm: tuple(fleets) for arm, fleets in arm_fleets.items()}, s_gen=s_gen,
+                         **overrides)
+
+
+def cell_plan(cell, arms=None):
+    """{arm: settings}: the extra arms planned in a cell and the settings each runs at, in the cell's fleet order
+    (default: G0 at every fleet). Arms with no setting in the cell are left out."""
+    plan = {}
+    for arm, fleets in (arms if arms is not None else {"g0": cell.fleets}).items():
+        unknown = [name for name in fleets if name not in cell.fleets]
+        if unknown:
+            raise ValueError(f"{arm} is planned at {unknown}, which cell {cell.name} does not score")
+        if arm not in ARM_FUNCTIONS and cell.layout != "fixed":
+            raise ValueError(f"{arm} runs in the fixed layout only")
+        chosen = tuple(name for name in cell.fleets if name in fleets)
+        if chosen:
+            plan[arm] = chosen
+    return plan
+
+
+def run_replication(cell, replication, root, output_dir, config_hash="", source=None, seasons=None, draws=DRAWS,
+                    arms=None, betas=None, s_gen=S_GEN, arm_settings=None):
+    """Simulate, run the patched pipeline, compute the extra arms, references and scores, and write the outputs.
+
+    ``arms`` maps each extra arm planned in this cell to the settings it runs at (the harness block's arm_fleets for
+    the cell; by default G0 at every fleet), ``betas`` holds the fine-tuned arms' frozen betas and ``s_gen`` the
+    generator draws per query roster. ``seasons`` overrides the test seasons (rolling: 2018-2025; fixed: 2023), and
+    ``draws`` the draw counts and ``arm_settings`` (ArmContext fields) shorten a run; all three are for tests only.
+    Returns the replication record (replication.json).
+    """
+    if regression.EXCLUDE_CENSORED:
+        raise SystemExit("Simulation replications run with STORM_JOIN_EXCLUDE_CENSORED unset")
+    watch = Stopwatch()
+    source = source or load_source()
+    folder = replication_folder(output_dir, cell, replication)
+    plan = cell_plan(cell, arms)
+    prepared = prepare_replication(cell, replication, root, folder, source, seasons, watch)
+    simulated, summary, groups, settings = prepared.simulated, prepared.summary, prepared.groups, prepared.settings
+    raw, seeds = prepared.raw, prepared.seeds
+    diagnostics = scenario_diagnostics(raw)
+    position_of = {entry.storm_id: position for position, entry in enumerate(simulated.layout)}
+
+    context = None
+    if any(arm not in ARM_FUNCTIONS for arm in plan):
+        context = arm_context(cell, simulated, prepared.table, prepared.features, root, replication,
+                              {arm: fleets for arm, fleets in plan.items() if arm not in ARM_FUNCTIONS}, s_gen,
+                              **(arm_settings or {}))
+    inputs = ArmInputs(storm_generators(simulated, root, replication), s_gen, context, betas)
+    results = {}
     with watch.stage("extra_arms"):
+        _FITTED.clear()
         for block, items in groups:
-            selections = summary["selections"][str(int(block.rows[0]["season"]))]
+            season = int(block.rows[0]["season"])
+            selections = summary["selections"][str(season)]
             for item in items:
-                if not arms["requested"]:
-                    continue
-                for arm, result in extra_arms(block, item.setting, item.budgets, selections, arms["requested"],
-                                              storm_rng=storm_generator).items():
-                    if "error" in result:
-                        arms["failed"].setdefault(arm, []).append(
-                            {"season": int(block.rows[0]["season"]), "setting": item.setting.name,
-                             "error": result["error"]})
-                        continue
-                    item.plans.update(result["plans"])
-                    training += [{"arm": arm, "setting": item.setting.name, **row}
-                                 for row in result.get("training", ())]
-                    arm_seconds[arm] = arm_seconds.get(arm, 0.0) + float(result.get("seconds", 0.0))
-    extra = [name for name in dict.fromkeys(name for _, items in groups for item in items for name in item.plans)
-             if name not in rolling_evaluation.POLICIES]
-    failed_plans = {name for name in extra if any(name not in item.plans for _, items in groups for item in items)}
-    for _, items in groups:  # an arm that failed anywhere in the replication is dropped everywhere
-        for item in items:
-            for name in failed_plans:
-                item.plans.pop(name, None)
-    planned = (*rolling_evaluation.POLICIES, *(name for name in extra if name not in failed_plans))
-    arms["run"] = [arm for arm in arms["requested"] if arm not in arms["failed"]]
-    names = (*planned, *REFERENCES, ORACLE)
+                chosen = [arm for arm in plan if item.setting.name in plan[arm]]
+                if chosen:
+                    for arm, result in extra_arms(block, item.setting, item.budgets, selections, chosen,
+                                                  inputs).items():
+                        results[(arm, season, item.setting.name)] = result
+    _FITTED.clear()
+    arms_record, extra_names, training, arm_timing, arm_seconds, arm_failures = settle_arms(plan, groups, results)
+    results.clear()
+    planned_of = {setting.name: (*rolling_evaluation.POLICIES, *extra_names[setting.name]) for setting in settings}
+    names_of = {name: (*policies, *REFERENCES, ORACLE) for name, policies in planned_of.items()}
 
     kept = n_minus_kept(source.rows, root, replication) if N_MINUS_KEPT in analysis_sets(cell) else set()
     storms = []
@@ -1054,9 +1142,9 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
     set_names = analysis_sets(cell)
     sizes = {name: sum(storm.sets[name] for storm in storms) for name in set_names}
     tails = {(setting.name, set_name, name): PooledTail(sizes[set_name], draws.scoring)
-             for setting in settings for set_name in set_names if sizes[set_name] for name in names}
+             for setting in settings for set_name in set_names if sizes[set_name] for name in names_of[setting.name]}
     realized_by = {(setting.name, set_name, name): []
-                   for setting in settings for set_name in set_names for name in names}
+                   for setting in settings for set_name in set_names for name in names_of[setting.name]}
     owner = dict.fromkeys(set_names, 0)
     inference_cell = cell.layout == "rolling" and cell.name == "B0"
     gathered = {"results": [], "population": {name: [] for name in (*rolling_evaluation.POLICIES, ORACLE)},
@@ -1090,7 +1178,7 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
                                          "counties": len(order), "s_ref": references["s_ref"],
                                          "s_ref_el": draws.planning, "cvar_lp": references["lp_seconds"],
                                          "references": time.perf_counter() - began})
-            plans = {name: item.plans[name][storm.rows] for name in planned}
+            plans = {name: item.plans[name][storm.rows] for name in planned_of[setting.name]}
             plans.update({name: references[name] for name in REFERENCES})
             realized = block.observed[storm.rows] / crews
             with watch.stage("scoring"):
@@ -1115,13 +1203,13 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
                       **{key: storm_level[key] for key in ("realized_demand", "expected_demand",
                                                            "p_demand_above_fleet", "expected_demand_over_fleet")}}
             setting_rank = [s.name for s in settings].index(setting.name)
-            for rank, name in enumerate(names):
+            for rank, name in enumerate(names_of[setting.name]):
                 storm_rows.append(((setting_rank, number, rank),
                                    {**common, "policy": name, **{key: scores[name].get(key) for key in METRICS}}))
             with watch.stage("storm_tails"):
                 for set_name in set_names:
                     if storm.sets[set_name]:
-                        for name in names:
+                        for name in names_of[setting.name]:
                             tails[(setting.name, set_name, name)].add(owner[set_name], scores["__losses__"][name])
                             realized_by[(setting.name, set_name, name)].append(scores[name]["realized_loss"])
             if inference_cell and setting.name == rolling_evaluation.PRIMARY.name and storm.sets[MAIN]:
@@ -1164,13 +1252,14 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
                   "inference_resamples": draws.inference if inference_cell else None},
         "layout_map": [{"storm_id": e.storm_id, "roster": e.roster, "copy": e.copy, "season": e.season}
                        for e in simulated.layout],
-        "analysis_set_names": list(set_names), "policies": list(names),
+        "analysis_set_names": list(set_names),
+        "policies": {name: list(policies) for name, policies in names_of.items()},  # per setting
         "analysis_sets": {name: [storm.entry.storm_id for storm in storms if storm.sets[name]] for name in set_names},
         "scored_storms": [storm.entry.storm_id for storm in storms],
         "selections": summary["selections"],
         "risk_plans_tied_with_expected_loss": summary["risk_plans_tied_with_expected_loss"],
         "reference_flags": flags, "storm_tails": storm_tails, "realized_storm_tails": realized_tails,
-        "inference": inference_rows, "arms": arms,
+        "inference": inference_rows, "arms": arms_record,
         "checks": {"realized_loss_max_relative_difference_from_pipeline": realized_gap},
     }
     with watch.stage("write"):
@@ -1187,7 +1276,8 @@ def run_replication(cell, replication, root, output_dir, config_hash="", source=
         "lp_seconds": {"total": float(sum(item["cvar_lp"] for item in planning_seconds)),
                        "count": len(planning_seconds),
                        "max": float(max((item["cvar_lp"] for item in planning_seconds), default=0.0))},
-        "planning": planning_seconds, "arms_seconds": arm_seconds, "environment": recorded_environment(PACKAGES),
+        "planning": planning_seconds, "arms_seconds": arm_seconds, "arm_timing": arm_timing,
+        "arm_failures": arm_failures, "environment": recorded_environment(PACKAGES),
     }
     write_atomic(folder / "runtime.json", json_text(runtime))
     write_atomic(folder / "replication.json", json_text(record))  # last: its presence marks a finished replication
@@ -1314,24 +1404,167 @@ def harness_name(layout, pilot):
     return f"pilot_{layout}" if pilot else layout
 
 
-def harness_block(layout, chosen, replications, root, pilot, calibration_path, draws=DRAWS):
-    """A harness's config.json block, without its code fields (commit, uncommitted files, code hash)."""
-    return {
+def cell_arm_fleets(arm, cell, g2s_25=False):
+    """The fleets (pipeline setting names, in the cell's order) at which an extra arm runs in a cell. G0 runs at every
+    fleet of every cell, in both layouts. In the fixed layout the other arms follow simulation_generator.ARM_FLEETS:
+    G0-80, G2-r, G1 and quantile_fleet at every fixed fleet; G2-s at 50% and 100%, plus 25% when the pilot's probe
+    passed (``g2s_25``); G0q and G2-p at 50% and 100%, in cells B0, TC and F+ only."""
+    if arm == "g0":
+        return tuple(cell.fleets)
+    if cell.layout != "fixed" or arm not in FIXED_ARMS:
+        raise ValueError(f"{arm!r} is not an extra arm of the {cell.layout} layout")
+    if arm in PERFECT_PROXY and cell.name not in PERFECT_PROXY_CELLS:
+        return ()
+    from . import simulation_generator as sg
+
+    fleets = set(sg.ARM_FLEETS[arm]) | ({rolling_evaluation.PRIMARY.name} if arm == "g2s" and g2s_25 else set())
+    return tuple(name for name in cell.fleets if name in fleets)
+
+
+def arm_fleets(chosen, arms, g2s_25=False):
+    """The block's "arm_fleets": {arm: {cell: [fleets]}} over the chosen cells, without the cells where an arm does
+    not run."""
+    out = {}
+    for arm in arms:
+        out[arm] = {}
+        for cell in chosen:
+            fleets = cell_arm_fleets(arm, cell, g2s_25)
+            if fleets:
+                out[arm][cell.name] = list(fleets)
+    return out
+
+
+def harness_block(layout, chosen, replications, root, pilot, calibration_path, draws=DRAWS, arms=None, betas=None,
+                  g2s_25=False, s_gen=S_GEN, pilot_record=None):
+    """A harness's config.json block, without its code fields (commit, uncommitted files, code hash). It records the
+    extra arms (in run order) and, for each, the cells and fleets it runs at ("arm_fleets"). A fixed-layout block adds
+    the frozen betas ({"g1", "g2s", "g2r", "g2p"}, G2-p's being G2-s's), whether G2-s runs at the 25% fleet and the
+    Gen-DFL pilot's decision record (``pilot_record_entry``)."""
+    arms = list(arms or ARMS[layout])
+    block = {
         "harness": harness_name(layout, pilot), "layout": layout, "pilot": pilot, "seed_root": root,
         "cells": {cell.name: {**cell.to_dict(), "replications": replications[cell.name]} for cell in chosen},
         "test_seasons": list(ROLLING_SEASONS if layout == "rolling" else FIXED_SEASONS),
         "draws": {"s_ref_el": draws.planning, "validation": draws.validation, "scoring": draws.scoring,
                   "s_ref": {"small": draws.s_ref_small, "large": draws.s_ref_large, "limit": draws.s_ref_limit},
                   "pseudo_realizations": draws.pseudo, "inference_resamples": draws.inference},
-        "s_gen": S_GEN, "alpha": sr.ALPHA, "tail_levels": list(sr.TAIL_LEVELS),
+        "s_gen": s_gen, "alpha": sr.ALPHA, "tail_levels": list(sr.TAIL_LEVELS),
         "storm_tail_levels": list(STORM_TAIL_LEVELS), "realized_tail_levels": list(REALIZED_TAIL_LEVELS),
         "patches": {"grids": REDUCED_GRIDS, "scenario_bandwidths": list(REDUCED_BANDWIDTHS),
                     "robust_gammas": list(REDUCED_GAMMAS), "bootstrap_draws": REDUCED_BOOTSTRAP,
                     "dispatch": "simulation_dispatch.fast_expected_loss_dispatch",
                     "stubbed": ["frontier", "integer_versions"]},
-        "arms": list(ARMS[layout]), "chunk_minutes": CHUNK_MINUTES,
+        "arms": arms, "arm_fleets": arm_fleets(chosen, arms, g2s_25), "chunk_minutes": CHUNK_MINUTES,
         "plan_sha256": regression.sha256(PLAN), "calibration_sha256": regression.sha256(calibration_path),
     }
+    if layout == "fixed":
+        block.update({"betas": dict(betas) if betas else dict.fromkeys(FINETUNED), "g2s_25pct": bool(g2s_25),
+                      "pilot_record": pilot_record})
+    return block
+
+
+def parse_arms(layout, text):
+    """A harness's extra arms in run order: every arm of the layout by default, else the comma-separated list, which
+    must include G0."""
+    if not text:
+        return list(ARMS[layout])
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    unknown = [name for name in names if name not in ARMS[layout]]
+    if unknown:
+        raise SystemExit(f"Unknown {layout}-layout arms {unknown}; choose from {list(ARMS[layout])}")
+    if len(set(names)) != len(names):
+        raise SystemExit(f"--arms names an arm twice: {names}")
+    if "g0" not in names:
+        raise SystemExit("G0 runs in every harness: --arms must include g0")
+    return [arm for arm in ARMS[layout] if arm in names]
+
+
+def parse_betas(text, arms, pilot=False):
+    """The block's frozen betas from --betas (for example g1=1,g2s=1,g2r=10): {"g1", "g2s", "g2r", "g2p"}, None for
+    an arm not given, G2-p taking G2-s's. Every fine-tuned arm among ``arms`` needs its beta (G2-p needs G2-s's), and
+    outside pilots each beta comes from the plan's grid {0.1, 1, 10}."""
+    given = {}
+    for part in (piece.strip() for piece in text.split(",")):
+        if not part:
+            continue
+        name, separator, value = (piece.strip() for piece in part.partition("="))
+        if not separator or name not in FINETUNED:
+            raise SystemExit(f"--betas takes arm=beta pairs for {list(FINETUNED)}, got {part!r}")
+        if name in given:
+            raise SystemExit(f"--betas gives {name} twice")
+        try:
+            beta = float(value)
+        except ValueError:
+            raise SystemExit(f"--betas: {value!r} is not a number") from None
+        if not math.isfinite(beta) or beta <= 0:
+            raise SystemExit(f"--betas: {name}'s beta must be positive, got {value}")
+        given[name] = beta
+    if "g2p" in given and given["g2p"] != given.get("g2s"):
+        raise SystemExit("G2-p takes G2-s's beta: leave g2p out of --betas or give it G2-s's value")
+    missing = sorted({"g2s" if arm == "g2p" else arm for arm in arms if arm in FINETUNED} - set(given))
+    if missing:
+        raise SystemExit(f"--betas needs the frozen beta of {missing}")
+    off_grid = {name: beta for name, beta in given.items() if beta not in BETA_GRID}
+    if off_grid and not pilot:
+        raise SystemExit(f"The plan's betas come from {list(BETA_GRID)}, got {off_grid}")
+    return {"g1": given.get("g1"), "g2s": given.get("g2s"), "g2r": given.get("g2r"), "g2p": given.get("g2s")}
+
+
+def parse_steps(text, layout):
+    """The shrinkage steps a harness's pilot triggered (recorded in its block): steps 1, 3 and 5 and steps 2 and 4
+    touch the rolling layout, steps 2, 4 and 6 the fixed layout (the plan's per-harness rule)."""
+    try:
+        steps = [int(step) for step in text.split(",") if step.strip()]
+    except ValueError:
+        raise SystemExit(f"--shrinkage-steps takes comma-separated step numbers, got {text!r}") from None
+    outside = [step for step in steps if step not in LAYOUT_STEPS[layout]]
+    if outside or len(set(steps)) != len(steps):
+        raise SystemExit(f"The {layout} harness's pilot can trigger shrinkage steps {list(LAYOUT_STEPS[layout])} only, "
+                         f"each once; got {steps}")
+    return steps
+
+
+def display_path(path):
+    """A path relative to the checkout of the repository that holds it (absolute outside every checkout)."""
+    path = Path(path).resolve()
+    for root in sorted(checkout_roots()[2], key=lambda folder: len(folder.parts), reverse=True):
+        if within(path, root):
+            return str(path.relative_to(root))
+    return str(path)
+
+
+def pilot_record_entry(path, arms, betas, g2s_25):
+    """The block's "pilot_record": the Gen-DFL pilot's decision record (simulation_pilot gendfl), its path (relative to
+    its checkout) and SHA-256, and from the record the frozen betas, the decision on G2-s at the 25% fleet, the
+    probe's zero-gradient shares per loss and fleet and each arm's stop-rule outcome. Every difference between those
+    decisions and this launch is listed and printed as a warning: it is a deviation to report."""
+    path = Path(path).resolve()
+    if not path.is_file():
+        raise SystemExit(f"--pilot-record {path} is not a file")
+    try:
+        record = json.loads(path.read_text())
+    except ValueError:
+        record = None
+    if not isinstance(record, dict) or record.get("kind") != "gendfl_pilot":
+        raise SystemExit(f"{path} is not a Gen-DFL pilot record (python -m storm_join.simulation_pilot gendfl)")
+    frozen = record.get("frozen_betas") or {}
+    fitted = bool(record.get("probe", {}).get("g2s_25pct", {}).get("fitted"))
+    proceeds = {arm: outcome.get("proceeds") for arm, outcome in (record.get("stop_rule") or {}).items()}
+    differences = [f"{name}'s beta is {betas[name]}, the pilot froze {frozen.get(name)}" for name in FINETUNED
+                   if betas and betas.get(name) is not None and frozen.get(name) != betas[name]]
+    if g2s_25 != fitted:
+        differences.append(f"G2-s {'runs' if g2s_25 else 'does not run'} at the 25% fleet, the pilot's probe "
+                           f"{'passed' if fitted else 'did not pass'}")
+    differences += [f"{arm} runs although it failed the pilot's stop rule" for arm in arms
+                    if proceeds.get(arm) is False]
+    if not record.get("complete", False):
+        differences.append("the pilot record is incomplete (not every pilot replication finished)")
+    for difference in differences:
+        print(f"warning: {difference}", flush=True)
+    return {"path": display_path(path), "sha256": regression.sha256(path), "replications": record.get("replications"),
+            "frozen_betas": frozen, "g2s_25pct_fitted": fitted,
+            "probe_zero_shares": record.get("probe", {}).get("zero_shares"), "stop_rule": proceeds,
+            "differences": differences}
 
 
 def code_fields(allow_uncommitted):
@@ -1436,7 +1669,7 @@ def run_job(job):
         draws = replace(DRAWS, s_ref_small=job.get("s_ref_small", DRAWS.s_ref_small),
                         s_ref_large=job.get("s_ref_large", DRAWS.s_ref_large))
         run_replication(cell, job["replication"], job["root"], job["output_dir"], job["config_hash"], source,
-                        draws=draws)
+                        draws=draws, arms=job.get("arms"), betas=job.get("betas"), s_gen=job.get("s_gen", S_GEN))
         return {**job, "status": "done", "seconds": time.perf_counter() - began}
     except (Exception, SystemExit) as error:  # noqa: BLE001 - the parent records every failure and carries on
         folder = replication_folder(job["output_dir"], cell, job["replication"])
@@ -1572,7 +1805,18 @@ def main(argv=None):
     parser.add_argument("--nonbase-replications", type=int, default=None,
                         help="replications of every cell except B0 (shrinkage step 1 or 6); B0 keeps its count")
     parser.add_argument("--shrinkage-steps", default="",
-                        help="comma-separated shrinkage steps the pilot triggered, recorded in the block")
+                        help="comma-separated shrinkage steps the pilot triggered, recorded in the block (step 2 needs "
+                             "--s-ref-small 1000 --s-ref-large 1000; step 4 sets S_gen to 250)")
+    parser.add_argument("--arms", default="",
+                        help="fixed layout: comma-separated extra arms (default: every fixed-layout arm, "
+                             + ", ".join(ARMS["fixed"]) + "); g0 is required")
+    parser.add_argument("--betas", default="",
+                        help="fixed layout: the pilot's frozen betas, e.g. g1=1,g2s=1,g2r=10 (G2-p takes G2-s's)")
+    parser.add_argument("--g2s-25", action="store_true",
+                        help="fixed layout: G2-s also runs at the 25%% fleet (the pilot's probe passed)")
+    parser.add_argument("--pilot-record", type=Path, default=None,
+                        help="fixed layout: the Gen-DFL pilot's decision record (simulation_pilot gendfl); its path, "
+                             "SHA-256 and decisions go into the block")
     parser.add_argument("--aggregate", action="store_true", help="only rebuild the aggregates from finished runs")
     parser.add_argument("--fidelity-check", action="store_true",
                         help="run the patched pipeline once on the real table (primary setting) and compare P")
@@ -1605,8 +1849,23 @@ def main(argv=None):
     root = sm.PILOT_SEED if args.pilot else sm.ROOT_SEED
     check_source(load_source(), json.loads(calibration.read_text()))
     draws = replace(DRAWS, s_ref_small=args.s_ref_small, s_ref_large=args.s_ref_large)
-    block = harness_block(args.layout, chosen, replications, root, args.pilot, calibration, draws)
-    block["shrinkage_steps"] = [int(step) for step in args.shrinkage_steps.split(",") if step.strip()]
+    fixed_only = {"--arms": args.arms, "--betas": args.betas, "--g2s-25": args.g2s_25,
+                  "--pilot-record": args.pilot_record}
+    if args.layout != "fixed" and any(fixed_only.values()):
+        raise SystemExit(f"{[name for name, value in fixed_only.items() if value]} belong to the fixed-layout harness")
+    arms = parse_arms(args.layout, args.arms)
+    betas = parse_betas(args.betas, arms, args.pilot) if args.layout == "fixed" else None
+    if args.g2s_25 and "g2s" not in arms:
+        raise SystemExit("--g2s-25 needs G2-s among the arms")
+    steps = parse_steps(args.shrinkage_steps, args.layout)
+    if 2 in steps and (draws.s_ref_small, draws.s_ref_large) != (STEP_2_S_REF, STEP_2_S_REF):
+        raise SystemExit(f"Shrinkage step 2 sets S_ref = {STEP_2_S_REF} for every roster: pass --s-ref-small "
+                         f"{STEP_2_S_REF} --s-ref-large {STEP_2_S_REF}")
+    record = pilot_record_entry(args.pilot_record, arms, betas, args.g2s_25) if args.pilot_record else None
+    block = harness_block(args.layout, chosen, replications, root, args.pilot, calibration, draws, arms=arms,
+                          betas=betas, g2s_25=args.g2s_25, s_gen=S_GEN_STEP_4 if 4 in steps else S_GEN,
+                          pilot_record=record)
+    block["shrinkage_steps"] = steps
     block = settle_block(output, block, args.allow_uncommitted)
     config_hash = configuration_hash(block, calibration)
     committed = committed_hashes(output)
@@ -1621,7 +1880,10 @@ def main(argv=None):
               flush=True)
     jobs = [{"layout": args.layout, "cell": name, "replication": replication, "root": root,
              "output_dir": str(output), "config_hash": config_hash, "calibration": str(calibration),
-             "s_ref_small": draws.s_ref_small, "s_ref_large": draws.s_ref_large}
+             "s_ref_small": draws.s_ref_small, "s_ref_large": draws.s_ref_large,
+             "arms": {arm: block["arm_fleets"][arm][name] for arm in block["arms"]
+                      if name in block["arm_fleets"].get(arm, {})},
+             "betas": block.get("betas"), "s_gen": block["s_gen"]}
             for (name, replication), value in status.items() if value == "pending"]
     print(f"{block['harness']}: hash {config_hash[:12]}, {len(jobs)} replications to run, "
           f"{sum(value == 'done' for value in status.values())} done, {len(mismatches)} mismatched", flush=True)
@@ -1713,23 +1975,37 @@ def set_values(storm_level, unconditional):
     }
 
 
+def policies_at(record, setting):
+    """The policies a replication scored at one setting: replication.json stores them per setting; records written
+    before the Gen-DFL arms (the main rolling grid's) hold one list for every setting."""
+    policies = record["policies"]
+    return list(policies[setting] if isinstance(policies, dict) else policies)
+
+
 def replication_rows(record, storms):
-    """replications.csv.gz rows of one replication: per (setting, analysis set, policy), sums over the set's storms,
-    the storm tails, the realized storm tails and the relative regrets (sums over the storms where they are defined,
-    their counts and the three largest values); per (setting, analysis set), the values of ``set_values``."""
+    """replications.csv.gz rows of one replication: per (setting, analysis set, policy scored at that setting), sums
+    over the set's storms, the storm tails, the realized storm tails and the relative regrets (sums over the storms
+    where they are defined, their counts and the three largest values); per (setting, analysis set), the values of
+    ``set_values``. A policy is listed only at the settings where it was scored, and one that lacks a storm row
+    there is an error, so no policy ever gets sums over missing storms."""
     key = {"layout": record["layout"], "cell": record["cell"], "replication": record["replication"],
            "config_hash": record["config_hash"], "pilot": int(record["pilot"])}
     rows = []
     for setting in record["fleets"]:
+        policies = policies_at(record, setting)
         for set_name in record["analysis_set_names"]:
             members = [row for row in storms if row["setting"] == setting and row[set_name] == "1"]
-            by_policy = {name: [row for row in members if row["policy"] == name] for name in record["policies"]}
+            by_policy = {name: [row for row in members if row["policy"] == name] for name in policies}
             storm_level = by_policy[ORACLE]  # one row per storm, carrying the storm-level columns
+            incomplete = [name for name, chosen in by_policy.items() if len(chosen) != len(storm_level)]
+            if incomplete:
+                where = f"{record['layout']} {record['cell']} {record['replication']}"
+                raise ValueError(f"{where}: {incomplete} lack storm rows at {setting} ({set_name})")
             weight = {row["storm_id"]: storm_weight(row) for row in storm_level}
             shared = set_values(storm_level, by_policy["unconditional"])
             tails = record["storm_tails"].get(setting, {}).get(set_name, {})
             realized_tails = record["realized_storm_tails"].get(setting, {}).get(set_name, {})
-            for name in record["policies"]:
+            for name in policies:
                 chosen, tail = by_policy[name], tails.get(name, {})
                 row = {**key, "setting": setting, "analysis_set": set_name, "policy": name, "storms": len(chosen),
                        **{f"sum_{field}": summed(chosen, field) for field in SUMMED},
