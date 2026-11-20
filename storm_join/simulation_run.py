@@ -1533,11 +1533,13 @@ def display_path(path):
     return str(path)
 
 
-def pilot_record_entry(path, arms, betas, g2s_25):
+def pilot_record_entry(path, arms, betas, g2s_25, launch=None):
     """The block's "pilot_record": the Gen-DFL pilot's decision record (simulation_pilot gendfl), its path (relative to
     its checkout) and SHA-256, and from the record the frozen betas, the decision on G2-s at the 25% fleet, the
     probe's zero-gradient shares per loss and fleet and each arm's stop-rule outcome. Every difference between those
-    decisions and this launch is listed and printed as a warning: it is a deviation to report."""
+    decisions and this launch is listed and printed as a warning: it is a deviation to report. ``launch`` ({"cells":
+    {cell: replications}, "s_ref": {"small", "large"}, "s_gen"}) is also compared with the state the pilot's projection
+    ends in (after its shrinkage), when the record holds one."""
     path = Path(path).resolve()
     if not path.is_file():
         raise SystemExit(f"--pilot-record {path} is not a file")
@@ -1550,13 +1552,21 @@ def pilot_record_entry(path, arms, betas, g2s_25):
     frozen = record.get("frozen_betas") or {}
     fitted = bool(record.get("probe", {}).get("g2s_25pct", {}).get("fitted"))
     proceeds = {arm: outcome.get("proceeds") for arm, outcome in (record.get("stop_rule") or {}).items()}
+    final = (record.get("launch") or {}).get("final")
     differences = [f"{name}'s beta is {betas[name]}, the pilot froze {frozen.get(name)}" for name in FINETUNED
                    if betas and betas.get(name) is not None and frozen.get(name) != betas[name]]
-    if g2s_25 != fitted:
-        differences.append(f"G2-s {'runs' if g2s_25 else 'does not run'} at the 25% fleet, the pilot's probe "
-                           f"{'passed' if fitted else 'did not pass'}")
+    expected_25 = final["g2s_25"] if final else fitted
+    if "g2s" in arms and g2s_25 != expected_25:
+        differences.append(f"G2-s {'runs' if g2s_25 else 'does not run'} at the 25% fleet; the pilot "
+                           f"{'fits' if expected_25 else 'does not fit'} it there")
     differences += [f"{arm} runs although it failed the pilot's stop rule" for arm in arms
                     if proceeds.get(arm) is False]
+    if final:
+        if list(arms) != [arm for arm in ARMS["fixed"] if arm in final["arms"]]:
+            differences.append(f"the arms {list(arms)} differ from the pilot's projected arms {final['arms']}")
+        for key, label in (("cells", "cells and replications"), ("s_ref", "S_ref"), ("s_gen", "S_gen")):
+            if launch and key in launch and plain(launch[key]) != final.get(key):
+                differences.append(f"the {label} {launch[key]} differ from the pilot's projected {final.get(key)}")
     if not record.get("complete", False):
         differences.append("the pilot record is incomplete (not every pilot replication finished)")
     for difference in differences:
@@ -1861,10 +1871,12 @@ def main(argv=None):
     if 2 in steps and (draws.s_ref_small, draws.s_ref_large) != (STEP_2_S_REF, STEP_2_S_REF):
         raise SystemExit(f"Shrinkage step 2 sets S_ref = {STEP_2_S_REF} for every roster: pass --s-ref-small "
                          f"{STEP_2_S_REF} --s-ref-large {STEP_2_S_REF}")
-    record = pilot_record_entry(args.pilot_record, arms, betas, args.g2s_25) if args.pilot_record else None
+    s_gen = S_GEN_STEP_4 if 4 in steps else S_GEN
+    launch = {"cells": replications, "s_ref": {"small": draws.s_ref_small, "large": draws.s_ref_large},
+              "s_gen": s_gen}
+    record = pilot_record_entry(args.pilot_record, arms, betas, args.g2s_25, launch) if args.pilot_record else None
     block = harness_block(args.layout, chosen, replications, root, args.pilot, calibration, draws, arms=arms,
-                          betas=betas, g2s_25=args.g2s_25, s_gen=S_GEN_STEP_4 if 4 in steps else S_GEN,
-                          pilot_record=record)
+                          betas=betas, g2s_25=args.g2s_25, s_gen=s_gen, pilot_record=record)
     block["shrinkage_steps"] = steps
     block = settle_block(output, block, args.allow_uncommitted)
     config_hash = configuration_hash(block, calibration)

@@ -556,6 +556,16 @@ def test_main_records_the_fixed_layout_options_and_the_pilot_record(tmp_path, mo
     assert len(entry["differences"]) == 2  # G2-s at 25% against the probe, and G2-r against its stop rule
     assert block["g2s_25pct"] and block["arm_fleets"]["g2s"]["B0"] == list(run.FIXED_FLEETS)
     assert block["shrinkage_steps"] == [2, 4, 6] and block["s_gen"] == run.S_GEN_STEP_4
+    # Without G2-s the 25% decision is moot; with a projected final state, the launch is compared with it.
+    assert launch("pair", "--betas", "g2s=1", "--arms", "g0,g2p", "--pilot-record", str(path))[
+        "pilot_record"]["differences"] == []
+    final = {"arms": ["g0", "g0_80", "g2s", "quantile_fleet"], "g2s_25": False, "s_gen": 500,
+             "cells": {"B0": 30, "TC": 20, "I0": 20}, "s_ref": {"small": 4000, "large": 1000}}
+    projected = tmp_path / "projected.json"
+    projected.write_text(json.dumps({**record, "launch": {"final": final}}))
+    differences = launch("final", "--betas", "g2s=1", "--arms", "g0,g0_80,g2s,quantile_fleet", "--pilot-record",
+                         str(projected))["pilot_record"]["differences"]
+    assert len(differences) == 2 and "cells" in differences[0] and "S_ref" in differences[1]
     for folder, extra in (("b", ["--betas", "g1=1,g2s=1,g2r=10", "--shrinkage-steps", "2"]),  # step 2 needs S_ref 1000
                           ("c", ["--betas", "g1=1", "--arms", "g0,g1", "--g2s-25"]),  # no G2-s to run at 25%
                           ("d", ["--arms", "g0,g2s"]),  # G2-s needs its beta
