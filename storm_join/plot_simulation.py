@@ -51,7 +51,7 @@ POLICY_GROUPS = (*GROUPS, ("Generator, maximum likelihood", ("gen_mle_el", "gen_
 COMPARISONS = (
     ("primary", None, "G2-s vs G0", "tail"),
     ("ban_rudin", "quantile", "G2-s vs Ban–Rudin quantile", "tail"),
-    ("ban_rudin", "quantile_fleet", "G2-s vs fleet-weighted quantile", "tail"),
+    ("ban_rudin", "quantile_fleet", "G2-s vs fleet-consistent quantile", "tail"),
     ("distill", None, "G2-s vs scenario CVaR 90%", "tail"),
     ("primary_vs_start", None, "G2-s vs its 80% start", "tail"),
     ("g0_vs_better_ban_rudin", None, "G0 vs the better Ban–Rudin", "tail"),
@@ -444,7 +444,7 @@ def gendfl_chart(summary):
     notes = wrapped([
         "G0: maximum likelihood; G2-s: Gen-DFL's contrastive CVaR loss with the storm-scenario proxy; G2-r: the paper's "
         "printed regret surrogate; G1: fine-tuning on the realized task loss; G2-p vs G0q: the perfect-proxy pair. "
-        "Ban–Rudin: linear quantile regression at the critical fractile, and its fleet-weighted form. Shaded: within "
+        "Ban–Rudin: linear quantile regression at the critical fractile, and its fleet-consistent form. Shaded: within "
         f"δ = {delta:g}. Differences beyond ±{FOCUS:g} sit at the edge with their value. Holm: the primary comparison "
         "is rejected by Holm's procedure over B0, TC and F+ at 50% and 100%, in either direction.",
         *([f"Q3 answer: {answer}."] if answer else []),
