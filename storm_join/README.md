@@ -263,7 +263,7 @@ The main pipeline's fleets stay on the 11-feature Ridge. Switching them would ch
 
 **Caveats.** The conclusions are methodological only and conditional on the 68 real rosters and the declared mechanism, which matches the real data's marginals, not its joint law. The references are sample-average plans (a learned plan can score slightly above P\*_tail = 1). The decision-focused arms run only in the fixed layout, with 15 test storms per replication, so some intervals are about as wide as δ; the smallest detectable difference is printed beside each Q3 verdict. The paper's regret theory assumes objectives strongly convex in the decision, which the CVaR program here is not, so the simulation tests the method empirically.
 
-Commands, from the project root. The harnesses run as chains of chunks from a git worktree checked out at the commit their block in `config.json` records; each call runs one chunk and the next resumes it. `--workers` and `--slowest` only schedule a chunk (the last Gen-DFL chunks used 4 workers and `--slowest 1300`); they change no result.
+Commands, from the project root. The harnesses run as chains of chunks from a git worktree checked out at the commit their block in `config.json` records; each call runs one chunk and the next resumes it. `--workers` and `--slowest` only schedule a chunk (the Gen-DFL harness's last two chunks used `--slowest 1300`, and its last one 4 workers); they change no result.
 
 ```bash
 uv run -q --with-requirements storm_join/requirements.txt --with torch==2.9.1 python -m storm_join.simulation_run --layout rolling --cells all --nonbase-replications 15 --s-ref-small 1000 --s-ref-large 1000 --shrinkage-steps 1,2 --slowest 500 --workers 3 --resume
