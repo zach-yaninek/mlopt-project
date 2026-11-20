@@ -245,7 +245,7 @@ def ceiling_chart(summary):
         for position, record in zip(positions, rows):
             estimate(ax, position, record[key], hollow=bool(record.get(flat)))
         ax.set_xlim(extent([record[key] for record in rows], floor=0, ceiling=2 * delta, pad=0.06))
-        ax.annotate(f"δ = {delta:g}", (delta, -1.05), xytext=(-4, 0), textcoords="offset points", ha="right",
+        ax.annotate(f"δ = {delta:g}", (delta, -1.05), xytext=(4, 0), textcoords="offset points", ha="left",
                     va="center", fontsize=8.5, color=MUTED)
         for start, end in zip(centers, centers[1:]):
             ax.axhline((start + end) / 2 + _half_gap(positions, start, end), color=GRID, linewidth=1)
@@ -502,14 +502,15 @@ def gendfl_chart(summary):
         verdict_mark(ax, position, item, verdict, low, high)
     for ax, position, item in holm_rows:
         start, end = item.get("interval") or [item["value"]] * 2
-        if high - min(end, high) > 0.3 * (high - low):
-            ax.annotate("Holm: rejected", (min(end, high), position), xytext=(6, 0), textcoords="offset points",
-                        ha="left", va="center", fontsize=7.5, color=MUTED)
+        # The label starts beyond the interval and the shaded band, so it never crosses the zero line.
+        if high - min(max(end, delta), high) > 0.3 * (high - low):
+            ax.annotate("Holm: rejected", (min(max(end, delta), high), position), xytext=(6, 0),
+                        textcoords="offset points", ha="left", va="center", fontsize=7.5, color=MUTED)
         else:
-            ax.annotate("Holm: rejected", (max(start, low), position), xytext=(-6, 0), textcoords="offset points",
-                        ha="right", va="center", fontsize=7.5, color=MUTED)
+            ax.annotate("Holm: rejected", (max(min(start, -delta), low), position), xytext=(-6, 0),
+                        textcoords="offset points", ha="right", va="center", fontsize=7.5, color=MUTED)
     for ax in axes:
-        ax.annotate(f"δ = {delta:g}", (delta, -0.95), xytext=(-3, 0), textcoords="offset points", ha="right",
+        ax.annotate(f"δ = {delta:g}", (delta, -0.95), xytext=(3, 0), textcoords="offset points", ha="left",
                     va="center", fontsize=8, color=MUTED)
     labels = [f"{cell_name(value)} · {CELLS.get(value, '')}" if kind == "group" else COMPARISONS[value[1]][2]
               for kind, value in rows]
