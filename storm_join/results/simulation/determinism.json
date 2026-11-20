@@ -1,0 +1,328 @@
+{
+  "kind": "determinism",
+  "plan": "Day 6: rerun one replication per cell from its harness's checkout and confirm byte-identical storms.csv.gz, replication.json and training.csv.gz (runtime.json and the raw rolling outputs excluded)",
+  "execution": "each rerun is one replication in its own process, built from its harness's committed block exactly as simulation_run.main builds a job, as the harness runs them",
+  "layouts": {
+    "rolling": {
+      "commit": "1e4ebc7b9a14e1f9abe44f5afa028f7670585900",
+      "cells": {
+        "B0": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "951a52d95eadc9cc0c01f95441d4990ed9c211937710791e2f03c17a68a1d88f",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "1b51dc1f6c0b965751caead0226bbb6400648cb50fd7a28fc9552701bc4e4994",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "0f055247150bc5434000dd0438a1bb8c22cfc5447b4ecc86b06684cd0fb326cd",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "F+": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "689c45073498cad9b16a9e66055411feeec9aba2a7b5a85d1690ff810560c1de",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "e1bf542a5d0f146fe3ec1056544a90792ada46f6a1b2cf87a4028dfed95fabbd",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "5121f877e04ee45c6d431b576d41b617d3902ea850ed19dd1db13faf727247b0",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "F-": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "000fe6ed8a16e3d1221d5c8949a69da0d733b2a0a0bb56bf7730eda497f3eb83",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "0ce23632687a0e18952647ea6bf13c2efc252b12d591afddd215fc22920d803d",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "dd30faee4fa8e6574182f33a358e3b613901b3fc8c1fc026d891feaed05ced25",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "N+": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "dfe9abcf936a6b1854dabdd0b5f605cc5167b30cd219a3c90d9964e0a5c9d23a",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "19db29b0203a8f7d4df36c3ab52303226bad1becb8a5f9b3bd572ad87a4d285f",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "580c36a0531ab22334f7a731dd9e6ad9802ea67489bfa211fa24593d000bd402",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "N-": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "56b8b2b6a260bfeb178b11d4abd6cf87e2b9e7e9557b260e5758d0147bf58568",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "3c7d99e16ac519fec0d2c50fd29d4219a06c89c95f04e2abca64be98e119ccd2",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "93bf0c12ca16859a7d45a43d175d9a9450047df7d02ca82c2a580b7bc6cc7f25",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "R+": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "3a8156604a15e377900acc5520a8610ff09304436b54c0f634e0165bf0c908ee",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "1bb0638fe87e1d578fc503a52c8b8698bb0646beee494177913babdd329cecdc",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "6b264175596bde459de90e94198831b17151632563a202658e197d3d603547b0",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "R-": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "da8bca626db253db32948db3601aeb46d096c49a5b09d57678434eee0e3615e7",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "837a62ff05687512da93824b9dad45dbf7e2ff036808c29e28b6ccb21429efb5",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "51cd43b6feb1bc540507c3fe2dce65bbcc7f841bf87a84595510d5849c69af13",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "S": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "d2954ddce4df083163149c27a9fe391074f00802fe681127eb43d841cd70dc16",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "90fd44bbb494d86244dc9827238ac7331bcda4e61e4a2ac1d1125679df4e3e3f",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "8f90dc5fc6bbe5d02b46a8d809d9dd0733130576df803378a6147ee9cef19168",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "T0": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "8125a7c65b250578a24fdbc1f274a628536b226ce1d1c9cb2c68a1422e407f39",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "ebaa26333e717eb727598a14ab5cd03cb93d3a415a6f8c2b040de8171c40cc8a",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "b8f60aed121c21e526916636df176bf0af2e624d0bbe85795b250b61476a9313",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "TC": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "a9e6f17bf9010b7b90cec6b2c896df3b5e4b8ea2a6bef8d18ed748a64e4aacd1",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "3d969528884473aba2c4628b8a4383c817816ea320f5274151e9f7427403b4bd",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "3275f77ff961e6944ddefe19bd53b0280f86251f4c1bf815a383b3e865d5fe01",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "TS": {
+          "replication": 0,
+          "config_hash": "ba514e5164d16d28a2710623aeced92bdc7fdc87f753b5dd0036bd6efd5770a6",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "25c62c4f1bf26b2ca55d6adc50c0b82b4ffe1928476fe64f20d9deeaf3f480e6",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "8f2aee45d7e966ff2b8b6888421253fb0e001f031a856b98ea08962a250e84f8",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "43ee8db7957c9cf8888ebd6c2f30ff634a5c04b1030a1fd3e0392b6979f8fece",
+              "identical": true
+            }
+          },
+          "identical": true
+        }
+      },
+      "cells_planned": [
+        "B0",
+        "F+",
+        "F-",
+        "N+",
+        "N-",
+        "R+",
+        "R-",
+        "S",
+        "T0",
+        "TC",
+        "TS"
+      ],
+      "all_identical": true,
+      "cells_checked": 11
+    },
+    "fixed": {
+      "commit": "2b3b256b6bef0c8087dfb7e98115287d974864a4",
+      "cells": {
+        "B0": {
+          "replication": 0,
+          "config_hash": "308981ee12db8201df8abfb458eaac4c49e06cf97e2f67dbbfc682979d440a54",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "abca6fb08599a25ddbe32d940b53e25d3d843610689f4fc1b64cb3878b01a68b",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "e3562b44b0674cc58596fea749d3f70a0464629a719eda6b8429fed20b734d67",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "69b2216214cb7c0108b505dc7262dd3311fb1f4ac55896977348a82dd0008b84",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "F+": {
+          "replication": 0,
+          "config_hash": "308981ee12db8201df8abfb458eaac4c49e06cf97e2f67dbbfc682979d440a54",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "fc316709779d92bfba5caea15978662626faacc022f45d90ba274de502c6ba28",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "859bc42eb732d969c938dbdc86d39225bcac25ceee9b4a5a64fd51a36f2747f7",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "29807c4fc2f96e675f35678d2aaa68bb26837de74c1c1f8b6061437b749d7cfb",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "I0": {
+          "replication": 0,
+          "config_hash": "308981ee12db8201df8abfb458eaac4c49e06cf97e2f67dbbfc682979d440a54",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "abf187e6880ec04e1cf077f01f921f5050aef754403af068594bba27567c2a47",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "3673a6aacf766edc7ccc470296b2ed67d6b5e61d66486a83693427f9b055b055",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "4231e86fdf52c22c3fc0cf31cb1bdb27cc83c7c5cce8380f99fe5dbc392ffebf",
+              "identical": true
+            }
+          },
+          "identical": true
+        },
+        "TC": {
+          "replication": 0,
+          "config_hash": "308981ee12db8201df8abfb458eaac4c49e06cf97e2f67dbbfc682979d440a54",
+          "files": {
+            "storms.csv.gz": {
+              "sha256": "535cc53c68a411efdfb834e584d1ea6d64f362b0a90015b094b012e51eb72a84",
+              "identical": true
+            },
+            "replication.json": {
+              "sha256": "4784dca96365f6b81ddf2276d39c96a7fa210ee3a414e43edc394f4406d9d294",
+              "identical": true
+            },
+            "training.csv.gz": {
+              "sha256": "dadd7efa0b69f1fd2fb00733c15a703354f2a9e32d6a6d824b2e1e581473c11f",
+              "identical": true
+            }
+          },
+          "identical": true
+        }
+      },
+      "cells_planned": [
+        "B0",
+        "F+",
+        "I0",
+        "TC"
+      ],
+      "all_identical": true,
+      "cells_checked": 4
+    }
+  },
+  "notes": [
+    "At the main grid's commit (1e4ebc7), simulation_run.g0_arm cached G0 fits under id(block) for the life of a process. A harness process runs one replication and keeps every season block alive, so no two blocks can share an id there, and every committed rolling replication has exactly one G0 fit per test season (2018-2025). Several replications in one process can reuse a freed block's id: a first attempt that ran ten rolling cells' replication 0 in one process reproduced B0 and F- and differed in the eight later cells, in the G0 arm only (season 2020 planned with a stale fit). Rerun one per process, as here, all are byte-identical. The current code stores the block itself and clears the cache each replication."
+  ]
+}
