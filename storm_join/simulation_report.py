@@ -101,9 +101,10 @@ RECORDED_DEVIATIONS = (
      "affects": "G2-r's early stopping, its stop-rule criterion and its frozen beta"},
     {"id": "pilot-curves-file",
      "text": "The Gen-DFL pilot's training curves and gradient-probe rows are committed as "
-             "gendfl_training_pilot.csv.gz and gendfl_probe_pilot.csv.gz (every row flagged pilot, with each fit's "
-             "beta) beside gendfl_training.csv.gz rather than inside it, because that aggregate is rebuilt from the "
-             "harnesses' replications after every chunk and has no beta column.",
+             "gendfl_training_pilot.csv.gz (every row flagged pilot, with each fit's beta) and "
+             "gendfl_probe_pilot.csv.gz (pilot rows only, by construction) beside gendfl_training.csv.gz rather than "
+             "inside it, because that aggregate is rebuilt from the harnesses' replications after every chunk and "
+             "has no beta column.",
      "affects": "no result (file layout only)"},
 )
 
