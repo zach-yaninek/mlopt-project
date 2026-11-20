@@ -20,8 +20,9 @@ Readings of the plan that its text leaves open, fixed here before any verdict is
 - Q4 compares, for each headline statistic, the verdict that statistic carries in its question: the ceiling category
   for Gamma, Q1's pair verdict for cvar_90 vs storm_scenarios, the general rule (or "flat") for the Q2 differences,
   and Q3's primary verdict for G2-s vs G0.
-- The replication SD beside each Q3 verdict is the SD (ddof 1) over replications of each replication's own paired
-  difference (its own sums).
+- The replication SD beside each Q3 verdict is sqrt(R) times the SD of the pooled paired difference's resampled values
+  (the replication-level SD of its linearized contributions), so that t_{R-1,0.975} SD / sqrt(R) is about the widened
+  interval's half-width, as the plan's "Cells and replications" says.
 - The pseudo-realization coverage interval is the same widened cluster bootstrap over replications as every other
   interval.
 - Q4's monotonicity across a factor's three levels is read from the signs of the two paired contrasts against B0.
@@ -488,19 +489,45 @@ def ceiling_record(group):
             "e_u_minus_e_el_share": point(by_draw(S(U, "sum_mean") - S(EL, "sum_mean"), S(U, "sum_mean")))}
 
 
+def pair_values(S, a, b):
+    """The resampled values of Delta P*_tail, Delta P*_mean, the flat-mean guard's statistic and the scaled K90
+    difference, A minus B (row 0 the point estimate)."""
+    return {"tail": p_tail(S, a) - p_tail(S, b), "mean": p_mean(S, a) - p_mean(S, b), "share": mean_share(S, a, b),
+            "storm_tail": scaled_storm_tail(S, a, b)}
+
+
 def pair_entries(S, a, b):
-    """Delta P*_tail, Delta P*_mean, the flat-mean guard's statistic and the scaled K90 difference, A minus B."""
-    return {"tail": entry(p_tail(S, a) - p_tail(S, b), S.n), "mean": entry(p_mean(S, a) - p_mean(S, b), S.n),
-            "share": entry(mean_share(S, a, b), S.n), "storm_tail": entry(scaled_storm_tail(S, a, b), S.n)}
+    """``pair_values`` as entries (point estimate and widened interval)."""
+    return {key: entry(values, S.n) for key, values in pair_values(S, a, b).items()}
 
 
-def replication_sd(group, replications, statistic):
-    """The SD (ddof 1) over replications of a statistic computed on each replication's own sums."""
-    if len(replications) < 2:
+def add_power(item, values, replications):
+    """The replication SD and the smallest detectable difference beside a Q3 verdict's statistic."""
+    sd = replication_sd(values, replications)
+    item["replication_sd"] = sd
+    item["smallest_detectable"] = detectable(sd, replications)
+
+
+def companion(values, replications, effective):
+    """The proposal's metric beside a pair: the scaled K90 difference with its category (an equivalence whose
+    interval excludes 0 is noted "nonzero", as in the general rule) and K90's effective storm counts."""
+    item = entry(values, replications)
+    item["category"] = companion_category(item)
+    if item["category"] == "equivalent" and excludes_zero(item):
+        item["nonzero"] = True
+    item["effective_storms"] = effective
+    return item
+
+
+def replication_sd(values, replications):
+    """The replication-level SD behind a pooled statistic: sqrt(R) times the SD (ddof 1) of its finite resampled
+    values (rows 1..), so that SE = SD / sqrt(R) is the bootstrap SE and t_{R-1,0.975} SE is about the half-width of
+    the widened interval, as the plan's "Cells and replications" says."""
+    draws = np.asarray(values, dtype=float)[1:]
+    finite = draws[np.isfinite(draws)]
+    if replications < 2 or len(finite) < 2:
         return None
-    values = statistic(Sums(group, replications, np.eye(len(replications))))
-    finite = values[np.isfinite(values)]
-    return float(np.std(finite, ddof=1)) if len(finite) >= 2 else None
+    return float(math.sqrt(replications) * np.std(finite, ddof=1))
 
 
 def detectable(sd, replications):
@@ -521,23 +548,19 @@ def tail_pair(group, a, b, names, power=False):
     if S is None:
         return {**record, "verdict": NOT_RUN}
     flats = flat_flags(S)
-    entries = pair_entries(S, a, b)
+    values = pair_values(S, a, b)
+    entries = {key: entry(value, S.n) for key, value in values.items()}
+    effective = {name: point(S.average(name, "storm_tail_90_effective_storms")) for name in (a, b)}
     record.update({"replications": S.n, "flat_tail": flats["tail"], "flat_mean": flats["mean"],
                    "tail": labeled(entries["tail"], flats["tail"]), "mean": labeled(entries["mean"], flats["mean"]),
                    "mean_share": entries["share"],
                    "verdict": tail_verdict(entries["tail"], entries["mean"], entries["share"], flats, names),
-                   "storm_tail": {**entries["storm_tail"], "category": companion_category(entries["storm_tail"]),
-                                  "effective_storms": {name: point(S.average(name, "storm_tail_90_effective_storms"))
-                                                       for name in (a, b)}},
+                   "storm_tail": companion(values["storm_tail"], S.n, effective),
                    "p_tail": {name: entry(p_tail(S, name), S.n) for name in (a, b)},
                    "p_mean": {name: entry(p_mean(S, name), S.n) for name in (a, b)}})
     if power:
-        reps = S.replications
-        for key, statistic in (("tail", lambda T: p_tail(T, a) - p_tail(T, b)),
-                               ("mean", lambda T: p_mean(T, a) - p_mean(T, b))):
-            sd = replication_sd(group, reps, statistic)
-            record[key]["replication_sd"] = sd
-            record[key]["smallest_detectable"] = detectable(sd, S.n)
+        for key in ("tail", "mean"):
+            add_power(record[key], values[key], S.n)
     return record
 
 
@@ -550,15 +573,14 @@ def mean_pair(group, a, b, power=False):
     if S is None:
         return {**record, "verdict": NOT_RUN}
     flats = flat_flags(S)
-    entries = pair_entries(S, a, b)
+    values = pair_values(S, a, b)
+    entries = {key: entry(value, S.n) for key, value in values.items()}
     mean = labeled(entries["mean"], flats["mean"])
     record.update({"replications": S.n, "flat_tail": flats["tail"], "flat_mean": flats["mean"], "mean": mean,
                    "tail": labeled(entries["tail"], flats["tail"]), "verdict": mean["category"],
                    "mean_only_verdict": mean_verdict(entries["mean"], flats)})
     if power:
-        sd = replication_sd(group, S.replications, lambda T: p_mean(T, a) - p_mean(T, b))
-        record["mean"]["replication_sd"] = sd
-        record["mean"]["smallest_detectable"] = detectable(sd, S.n)
+        add_power(record["mean"], values["mean"], S.n)
     return record
 
 
@@ -600,15 +622,31 @@ def policy_table(group):
                 row[key] = value
         row["storm_tail_90_effective_storms"] = point(S.average(name, "storm_tail_90_effective_storms"))
         if name not in (O,):
-            row["relative_regret_10_top3_share"] = top_share(group, name, S.replications)
+            row.update(regret_counts(S, name))
+            for alpha in (10, 100):
+                row[f"relative_regret_{alpha}_top3_share"] = top_share(group, name, S.replications, alpha)
         table[name] = row
     return table
 
 
-def top_share(group, name, replications):
-    """The share of the pooled sum of R_s (alpha 0.1) carried by the three largest R_s over the pooled storms."""
-    total = np.nansum(group.column(name, "sum_relative_regret_10", replications))
-    largest = np.concatenate([group.column(name, f"relative_regret_10_largest_{k}", replications) for k in (1, 2, 3)])
+def regret_counts(S, name):
+    """The storms whose R_s enters the paper's average relative regret, and those left out (denominator at most
+    1e-9), at alpha 0.1 and 1 (the plan: "none is expected to be left out; the count is reported")."""
+    out = {}
+    for alpha in (10, 100):
+        counted = point(S(name, f"storms_relative_regret_{alpha}"))
+        if counted is not None:
+            out[f"relative_regret_{alpha}_storms"] = int(round(counted))
+            out[f"relative_regret_{alpha}_storms_left_out"] = int(round(point(S(name, "storms")) - counted))
+    return out
+
+
+def top_share(group, name, replications, alpha=10):
+    """The share of the pooled sum of R_s (alpha 10: the paper's 0.1; 100: its 1) carried by the three largest R_s
+    over the pooled storms."""
+    total = np.nansum(group.column(name, f"sum_relative_regret_{alpha}", replications))
+    largest = np.concatenate([group.column(name, f"relative_regret_{alpha}_largest_{k}", replications)
+                              for k in (1, 2, 3)])
     largest = np.sort(largest[np.isfinite(largest)])[::-1][:3]
     return float(largest.sum() / total) if total > 0 else None
 
@@ -777,14 +815,17 @@ def relative_regret_table(group):
         S = base_sums(group, (name,))
         if S is None:
             continue
-        out["arms"][name] = {f"alpha_{a}": entry(relative_regret(S, name, alpha), S.n)
-                             for a, alpha in (("0.1", 10), ("1", 100))}
+        out["arms"][name] = {**{f"alpha_{a}": entry(relative_regret(S, name, alpha), S.n)
+                                for a, alpha in (("0.1", 10), ("1", 100))}, **regret_counts(S, name)}
     for prefix, label in REGRET_ARMS:
         for suffix in ("cvar_90", "el"):
             a, b = f"{prefix}_{suffix}", f"gen_mle_{suffix}"
             if not group.has(a, b):
                 continue
             S = base_sums(group, (a, b))
+            if S is None:
+                out["differences"].append({"arm": label, "a": a, "b": b, "status": NOT_RUN})
+                continue
             out["differences"].append({"arm": label, "a": a, "b": b, "replications": S.n, **{
                 f"alpha_{key}": entry(relative_regret(S, a, alpha) - relative_regret(S, b, alpha), S.n)
                 for key, alpha in (("0.1", 10), ("1", 100))}})
@@ -793,16 +834,21 @@ def relative_regret_table(group):
 
 def holm_p_values(data):
     """Two-sided cluster-bootstrap p-values (10,000 replication resamples, seed 0) of Q3's primary Delta P*_tail in
-    B0, TC and F+ at 50% and 100%, over the comparisons that run."""
+    B0, TC and F+ at 50% and 100%. The family is the design's: every comparison the fixed-layout block plans
+    (four when F+ is not run); one that is planned but has no rows enters with p = None, which Holm counts as 1."""
     values = {}
     for cell in HOLM_CELLS:
         for setting in HOLM_FLEETS:
-            group = data.group("fixed", cell, setting)
-            if group is None or not data.arm_runs("g2s", cell, setting) or not group.has(G2S, G0C):
+            if not data.arm_runs("g2s", cell, setting):
                 continue
-            replications = group.replications(*REFERENCE_POLICIES, G2S, G0C)
+            name = f"{cell} {FLEET_NAMES[setting]}"
+            group = data.group("fixed", cell, setting)
+            replications = group.replications(*REFERENCE_POLICIES, G2S, G0C) if group is not None else []
+            if len(replications) < 2:
+                values[name] = None
+                continue
             S = Sums(group, replications, replication_bootstrap(len(replications), P_VALUE_RESAMPLES))
-            values[f"{cell} {FLEET_NAMES[setting]}"] = bootstrap_p_value(p_tail(S, G2S) - p_tail(S, G0C))
+            values[name] = bootstrap_p_value(p_tail(S, G2S) - p_tail(S, G0C))
     return values
 
 
@@ -1461,57 +1507,114 @@ def relative_difference(a, b):
     return abs(a - b) / max(1.0, abs(b))
 
 
+INFERENCE_FIELDS = ("storms", "realized", "realized_lo", "realized_hi", "population", "pseudo_realizations",
+                    "pseudo_defined", "pseudo_covered", "pseudo_excludes_zero")
+
+
+def expected_row(row, chosen, storm_level, unconditional, tails):
+    """The aggregate columns of one row recomputed from its replication's storm-level rows (``chosen``: the policy's
+    rows in the set; ``storm_level`` and ``unconditional``: the set's perfect-foresight and covariate-free rows) and
+    the storm tails its replication.json stores."""
+    expected = {"storms": float(len(chosen))}
+    for field in CHECKED_SUMS:
+        values = [number(s[field]) for s in chosen]
+        expected[f"sum_{field}"] = math.nan if any(math.isnan(v) for v in values) else float(sum(values))
+    expected["sum_weighted_mean"] = float(sum(
+        number(s["mean"]) / max(number(s["fleet"]), number(s["expected_demand"]))
+        for s in chosen if max(number(s["fleet"]), number(s["expected_demand"])) > 0))
+    realized = np.array([number(s["realized_loss"]) for s in chosen])
+    if len(realized) and np.isfinite(realized).all():
+        weights = np.full(len(realized), 1 / len(realized))
+        for level, name in ((0.8, "realized_tail_80"), (0.9, "realized_tail_90")):
+            expected[name] = float(cvar(realized, weights, level))
+    for level in (80, 90):
+        for suffix in ("", "_effective_storms"):
+            key = f"cvar_{level}{suffix}"
+            if key in tails:
+                expected[f"storm_tail_{level}{suffix}"] = math.nan if tails[key] is None else float(tails[key])
+    for alpha in (10, 100):
+        values = sorted((v for v in (number(s[f"relative_regret_{alpha}"]) for s in chosen) if math.isfinite(v)),
+                        reverse=True)
+        defined = row["policy"] != O
+        expected[f"sum_relative_regret_{alpha}"] = float(sum(values)) if defined else math.nan
+        expected[f"storms_relative_regret_{alpha}"] = float(len(values)) if defined else math.nan
+        for k in range(3):
+            expected[f"relative_regret_{alpha}_largest_{k + 1}"] = (values[k] if defined and k < len(values)
+                                                                    else math.nan)
+    fleets = np.array([number(s["fleet"]) for s in storm_level])
+    demand = np.array([number(s["realized_demand"]) for s in storm_level])
+    expected["binding_storms"] = float(np.sum(demand > fleets))
+    expected["sum_p_demand_above_fleet"] = float(sum(number(s["p_demand_above_fleet"]) for s in storm_level))
+    ratios = [number(s["expected_demand_over_fleet"]) for s in storm_level]
+    expected["median_expected_demand_over_fleet"] = float(np.median(ratios)) if ratios else math.nan
+    gaps = np.sort([number(a["realized_loss"]) - number(b["realized_loss"])
+                    for a, b in zip(unconditional, storm_level, strict=True)])[::-1]
+    expected["top3_gap_share"] = (float(gaps[:3].sum() / gaps.sum()) if len(gaps) and gaps.sum() > run.GAP_TOLERANCE
+                                  else math.nan)
+    return expected
+
+
 def check_runs(data, runs=None):
-    """Recompute each aggregate row's storm count, summed columns, weighted mean and realized storm tails from its
-    replication's storms.csv.gz, and compare the storm tails with its replication.json; folders absent from this
-    checkout are counted, not checked."""
+    """Recompute every aggregate column of each replication's rows from its storms.csv.gz (storm counts, summed
+    metrics, the weighted mean, the realized storm tails, the relative-regret sums, counts and three largest values,
+    and the per-set binding count, P(D > B) sum, median E[D]/B and three-storm gap share), compare the storm tails and
+    their effective storm counts with its replication.json, and compare its inference_b0.csv.gz rows with the
+    replication.json's inference records. Folders absent from this checkout are counted, not checked."""
     runs = Path(runs) if runs else data.folder / "runs"
     groups = defaultdict(list)
     for group in data.groups.values():
         for policy, by_replication in group.rows.items():
             for replication, row in by_replication.items():
                 groups[(row["layout"], row["cell"], replication)].append(row)
-    result = {"replications_checked": 0, "replications_missing": 0, "rows_checked": 0,
+    inference = defaultdict(list)
+    for row in data.inference:
+        inference[(row["layout"], row["cell"], int(row["replication"]))].append(row)
+    result = {"replications_checked": 0, "replications_missing": 0, "rows_checked": 0, "inference_rows_checked": 0,
               "max_relative_difference": 0.0, "mismatches": []}
+
+    def compare(where, field, aggregate, value):
+        difference = relative_difference(aggregate, value)
+        result["max_relative_difference"] = max(result["max_relative_difference"], difference)
+        if difference > 1e-9:
+            result["mismatches"].append({**where, "field": field, "aggregate": aggregate, "recomputed": value})
+
     for (layout, cell, replication), rows in sorted(groups.items()):
         folder = runs / layout / cell / str(replication)
         if not (folder / "storms.csv.gz").exists() or not (folder / "replication.json").exists():
             result["replications_missing"] += 1
             continue
         record = json.loads((folder / "replication.json").read_text())
+        name = f"{layout} {cell} {replication}"
         if record["config_hash"] != rows[0]["config_hash"]:
-            result["mismatches"].append({"replication": f"{layout} {cell} {replication}", "field": "config_hash"})
+            result["mismatches"].append({"replication": name, "field": "config_hash"})
             continue
         storms = run.read_gzip_csv(folder / "storms.csv.gz")
         result["replications_checked"] += 1
+        members = defaultdict(list)
+        for storm in storms:
+            for set_name in run.ANALYSIS_SETS:
+                if storm.get(set_name) == "1":
+                    members[(storm["setting"], set_name, storm["policy"])].append(storm)
         for row in rows:
             setting, set_name, policy = row["setting"], row["analysis_set"], row["policy"]
-            chosen = [s for s in storms if s["setting"] == setting and s[set_name] == "1" and s["policy"] == policy]
-            expected = {"storms": float(len(chosen))}
-            for field in CHECKED_SUMS:
-                values = [number(s[field]) for s in chosen]
-                expected[f"sum_{field}"] = math.nan if any(math.isnan(v) for v in values) else float(sum(values))
-            expected["sum_weighted_mean"] = float(sum(
-                number(s["mean"]) / max(number(s["fleet"]), number(s["expected_demand"]))
-                for s in chosen if max(number(s["fleet"]), number(s["expected_demand"])) > 0))
-            realized = np.array([number(s["realized_loss"]) for s in chosen])
-            if len(realized) and np.isfinite(realized).all():
-                weights = np.full(len(realized), 1 / len(realized))
-                for level, name in ((0.8, "realized_tail_80"), (0.9, "realized_tail_90")):
-                    expected[name] = float(cvar(realized, weights, level))
             tails = record.get("storm_tails", {}).get(setting, {}).get(set_name, {}).get(policy, {})
-            for level in (80, 90):
-                if f"cvar_{level}" in tails:
-                    expected[f"storm_tail_{level}"] = number(tails[f"cvar_{level}"]) if tails[f"cvar_{level}"] \
-                        is not None else math.nan
+            expected = expected_row(row, members[(setting, set_name, policy)], members[(setting, set_name, O)],
+                                    members[(setting, set_name, U)], tails)
             result["rows_checked"] += 1
+            where = {"replication": name, "setting": setting, "analysis_set": set_name, "policy": policy}
             for field, value in expected.items():
-                difference = relative_difference(number(row.get(field)), value)
-                result["max_relative_difference"] = max(result["max_relative_difference"], difference)
-                if difference > 1e-9:
-                    result["mismatches"].append({"replication": f"{layout} {cell} {replication}", "setting": setting,
-                                                 "analysis_set": set_name, "policy": policy, "field": field,
-                                                 "aggregate": number(row.get(field)), "recomputed": value})
+                compare(where, field, number(row.get(field)), value)
+        stored = {(item["statistic"], item["policy"]): item for item in record.get("inference") or []}
+        for row in inference.get((layout, cell, replication), []):
+            item = stored.get((row["statistic"], row["policy"]))
+            where = {"replication": name, "statistic": row["statistic"], "policy": row["policy"]}
+            if item is None:
+                result["mismatches"].append({**where, "field": "inference record missing"})
+                continue
+            result["inference_rows_checked"] += 1
+            for field in INFERENCE_FIELDS:
+                value = item.get(field)
+                compare(where, field, number(row.get(field)), math.nan if value is None else float(value))
     result["mismatches"] = result["mismatches"][:200]
     return result
 
@@ -1598,7 +1701,8 @@ def main(argv=None):
     data = load(args.folder, args.calibration, args.pilot_record)
     check = check_runs(data) if args.check_runs else None
     if check is not None:
-        print(f"checked {check['replications_checked']} replications ({check['rows_checked']} rows), "
+        print(f"checked {check['replications_checked']} replications ({check['rows_checked']} rows, "
+              f"{check['inference_rows_checked']} inference rows), "
               f"{check['replications_missing']} without a local folder; max relative difference "
               f"{check['max_relative_difference']:.3g}; {len(check['mismatches'])} mismatches", flush=True)
     summary = build(data, check, args.allow_uncommitted)

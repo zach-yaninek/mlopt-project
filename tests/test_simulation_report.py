@@ -288,3 +288,73 @@ def test_rows_under_other_hashes_or_pilots_are_excluded(tmp_path):
     data = report.load(tmp_path)
     assert data.group("rolling", "B0", "primary").replications("unconditional") == [0, 1, 2, 3]
     assert sum(data.excluded.values()) == len(extra) + len(pilot)
+
+
+# ------------------------------------------------------------------------------------------- the review's fixes
+
+GENERATOR_LEVELS = {**LEVELS, "gendfl_scen_el": (0.86, 0.94), "gendfl_scen_cvar_90": (0.865, 0.915),
+                    "gen_mle80_el": (0.86, 0.945), "gen_mle80_cvar_90": (0.87, 0.925),
+                    "gendfl_regret_el": (0.9, 0.97), "gendfl_regret_cvar_90": (0.91, 0.96),
+                    "gen_task_el": (0.84, 0.95), "gen_task_cvar_90": (0.86, 0.93), "quantile_fleet": (0.86, 0.935)}
+FIXED = ["primary", "fleet_50pct", "fleet_100pct"]
+
+
+def fixed_block(cells):
+    arms = ("g0", "g0_80", "g2s", "g2r", "g1", "quantile_fleet")
+    return {"fixed": {"harness": "fixed", "layout": "fixed", "pilot": False, "arms": list(arms),
+                      "arm_fleets": {arm: {cell: list(FIXED) for cell in cells} for arm in arms},
+                      "g2s_25pct": True, "betas": {"g1": 10.0, "g2s": 10.0, "g2r": 10.0},
+                      "cells": {cell: {"fleets": list(FIXED), "replications": 8} for cell in cells}}}
+
+
+@pytest.fixture(scope="module")
+def fixed_only_b0(tmp_path_factory):
+    """A fixed block that plans B0, TC and F+ while only B0 has rows (a partial harness, or failed cells)."""
+    folder = tmp_path_factory.mktemp("fixed_partial")
+    rows = synthetic_rows("fixed", "B0", FIXED, ("main",), 8, "", seed=31, levels=GENERATOR_LEVELS)
+    write_folder(folder, rows, fixed_block(("B0", "TC", "F+")))
+    return report.load(folder)
+
+
+def test_detectable_difference_matches_the_widened_interval(fixed_only_b0):
+    group = fixed_only_b0.group("fixed", "B0", "fleet_100pct")
+    pair = report.tail_pair(group, report.G2S, report.G0C, report.Q3_NAMES, power=True)
+    from scipy import stats
+    for key in ("tail", "mean"):
+        item, replications = pair[key], pair["replications"]
+        half_width = (item["interval"][1] - item["interval"][0]) / 2
+        t_se = stats.t.ppf(0.975, replications - 1) * item["replication_sd"] / math.sqrt(replications)
+        assert t_se == pytest.approx(half_width, rel=0.25)  # "about the half-width of the widened interval"
+        assert item["smallest_detectable"] == report.detectable(item["replication_sd"], replications)
+
+
+def test_holm_runs_over_the_designed_family(fixed_only_b0):
+    values = report.holm_p_values(fixed_only_b0)
+    assert set(values) == {f"{cell} {fleet}" for cell in report.HOLM_CELLS for fleet in ("50%", "100%")}
+    assert all(values[f"{cell} {fleet}"] is None for cell in ("TC", "F+") for fleet in ("50%", "100%"))
+    tested = report.holm(values, report.HOLM_ALPHA)
+    assert len(tested) == 6 and min(entry["threshold"] for entry in tested.values()) == pytest.approx(0.05 / 6)
+    summary = report.q3(fixed_only_b0)
+    assert summary["overall"]["holm_comparisons"] == 6
+
+
+def test_relative_regret_table_survives_arms_without_shared_replications(tmp_path):
+    rows = synthetic_rows("fixed", "B0", FIXED, ("main",), 6, "", seed=32, levels=GENERATOR_LEVELS)
+    rows = [row for row in rows if not (row["setting"] == "fleet_50pct" and (
+        (row["policy"].startswith("gen_task") and row["replication"] >= 3)
+        or (row["policy"].startswith("gen_mle_") and row["replication"] < 3)))]
+    write_folder(tmp_path, rows, fixed_block(("B0",)))
+    table = report.relative_regret_table(report.load(tmp_path).group("fixed", "B0", "fleet_50pct"))
+    missing = [item for item in table["differences"] if item["a"].startswith("gen_task")]
+    assert missing and all(item["status"] == report.NOT_RUN for item in missing)
+
+
+def test_companion_notes_nonzero_equivalence_and_regret_counts(small):
+    group = small.group("rolling", "B0", "primary")
+    S = report.base_sums(group, ("cvar_90", "ridge"))
+    item = report.companion(np.array([0.02] + [0.01, 0.03] * 1000), S.n, {})
+    assert item["category"] == "equivalent" and item["nonzero"] is True
+    table = report.policy_table(group)
+    row = table["quantile"]
+    assert row["relative_regret_10_storms"] == 8 * 20 and row["relative_regret_10_storms_left_out"] == 0
+    assert row["relative_regret_100_storms"] == 8 * 20 and "relative_regret_100_top3_share" in row
