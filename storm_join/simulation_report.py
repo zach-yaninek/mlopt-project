@@ -1387,6 +1387,40 @@ def deviations(data):
     return out
 
 
+def fidelity(data):
+    """The fidelity check (the patched pipeline once on the real table, every policy's P against the saved main run;
+    reported, not gated), from results/simulation/fidelity.json when it is committed."""
+    path = data.folder / "fidelity.json"
+    if not path.exists():
+        return {"status": NOT_RUN}
+    report = json.loads(path.read_text())
+    differences = [abs(row["difference"]) for row in report["policies"]]
+    return {"test_storms": report.get("test_storms"), "policies": report["policies"],
+            "largest_absolute_difference": max(differences) if differences else None,
+            "seasons_with_changed_selections": sorted(report.get("changed_selections") or {}),
+            "provenance": report.get("provenance"), "sha256": regression.sha256(path)}
+
+
+def real_storms(data):
+    """The exploratory run on the real storms (results/simulation/real_gendfl.json), summarized: no decision rule."""
+    path = data.folder / "real_gendfl.json"
+    if not path.exists():
+        return {"status": NOT_RUN}
+    record = json.loads(path.read_text())
+    settings = {}
+    for setting, scores in (record.get("settings") or {}).items():
+        settings[setting] = {
+            "test_storms": scores.get("test_storms"),
+            "policies": {name: {key: value for key, value in entry.items()
+                                if key in ("prescriptiveness", "prescriptiveness_95ci", "mean_storm_loss",
+                                           "tail_loss_cvar80", "tail_loss_cvar90")}
+                         for name, entry in (scores.get("policies") or {}).items()},
+            "paired_differences": scores.get("paired_differences"), "incomplete_plans": scores.get("incomplete_plans")}
+    return {"status": record.get("status"), "complete": record.get("complete"), "smoke": record.get("smoke"),
+            "checks": record.get("checks"), "frozen": record.get("frozen"), "failures": record.get("failures"),
+            "settings": settings, "sha256": regression.sha256(path)}
+
+
 def shrinkage(data):
     out = {}
     for layout, block in data.blocks.items():
@@ -1526,7 +1560,8 @@ def build(data, check=None, allow_uncommitted=False):
                      for layout in data.blocks for cell, setting, group in cell_fleets(data, layout)},
         **results,
         "inference_check": inference_check(data), "failures": failures(data), "runtime": runtime_table(data),
-        "pilot": pilot_summary(data), "deviations": deviations(data),
+        "pilot": pilot_summary(data), "fidelity_check": fidelity(data), "real_storms": real_storms(data),
+        "deviations": deviations(data),
         "checks_against_replication_files": check,
         "provenance": provenance(data, allow_uncommitted),
     }
