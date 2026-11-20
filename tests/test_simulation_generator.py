@@ -116,6 +116,42 @@ def test_common_quantile_plan_matches_the_dispatch():
     assert sg.common_quantile_plan(torch.tensor(demand), 0.0).abs().sum() == 0  # the zero plan at fleet 0
 
 
+def test_common_quantile_plan_below_the_sum_of_minima():
+    """Zero-free samples: at fleets in (0, sum of minima] the layer returns expected_loss_dispatch's plan (in
+    proportion to the minima) and never a negative crew (the Day-4 review's finding G-1)."""
+    rng = np.random.default_rng(81)
+    for _ in range(40):
+        counties, size = int(rng.integers(1, 31)), int(rng.choice([50, 99, 100, 200]))
+        demand = rng.lognormal(0.0, 1.0, (size, counties)) * rng.lognormal(0.0, 1.0, counties)
+        smallest = np.sort(demand, axis=0)[0].sum()
+        for fleet in (rng.uniform(0.01, 1.0) * smallest, smallest):
+            plan = sg.common_quantile_plan(torch.tensor(demand), fleet).detach().numpy()
+            exact = np.asarray(expected_loss_dispatch([(demand[:, c], np.full(size, 1 / size))
+                                                       for c in range(counties)], budget=fleet), dtype=float)
+            assert np.max(np.abs(plan - exact)) <= 1e-12 * max(1.0, fleet)
+            assert np.all(plan >= 0)
+
+
+def test_regret_holdout_pools_stay_at_their_step_zero_members(table):
+    """G2-r's holdout surrogate averages over its pool, so its holdout pools stop growing after step 0 (the Day-4
+    review's finding A-1); G2-s's keep growing, since its maximum does not depend on earlier plans."""
+    fit_rows, scored = season_split(table, 2023)
+    block = rolling_evaluation.Block.build(fit_rows, group_rosters(table, [2023]), scored,
+                                           regression.forecast_entry(None, None))
+    selections = {"ridge": {"alpha": 1.0}, "ridge_candidate": {"alpha": 1.0}, "bandwidth": None,
+                  "quantile_alpha": 0.0}
+    state = sg.block_state(tiny_context(table, block), block, selections)
+    setting = SETTINGS["fleet_100pct"]
+    training, holdout = state.problems("scenario", setting)
+    model, _, _, batch = state.start()
+    sizes = {}
+    for form in ("regret", "contrastive"):
+        sg.finetune_contrastive(model, training, holdout, batch, setting, 1.0, seed=7, form=form, steps=15)
+        sizes[form] = [len(problem.pool) for problem in holdout if problem.fleet > 0]
+    assert sizes["regret"] and max(sizes["regret"]) <= 3  # target, the proxy's expected-loss plan, the step-0 plan
+    assert max(sizes["contrastive"]) > max(sizes["regret"])
+
+
 def test_common_quantile_gradients_match_finite_differences():
     rng = np.random.default_rng(81)
     counties, size = 12, 200

@@ -617,7 +617,13 @@ def finetune_contrastive(model, training, holdout, nll_batch, setting, beta, see
                 values = []
                 for problem, normals in zip(checked, holdout_normals):
                     demand = problem.crews(model, normals)
-                    grow(problem, demand.numpy())
+                    # G2-s and G2-p take a maximum over the pool, which equals the target's in-sample gap whatever
+                    # plans came before, so their holdout pools grow as the plan says. G2-r averages over its pool, so
+                    # a growing holdout pool would make successive holdout values average over different plans
+                    # (the Day-4 review's finding A-1): its holdout pool stays at its step-0 members, the same for
+                    # every beta, while its training pools keep growing. A recorded deviation from "their own pools".
+                    if form == "contrastive" or step == 0:
+                        grow(problem, demand.numpy())
                     values.append(float(surrogate(problem, demand)) / problem.normalizer)
             row["holdout_loss"] = float(np.mean(values)) if values else None
             stop = stopping.update(row["holdout_loss"], step, model)
