@@ -1447,6 +1447,21 @@ def fidelity(data):
             "provenance": report.get("provenance"), "sha256": regression.sha256(path)}
 
 
+def determinism(data):
+    """The determinism reruns (one replication per cell, from its harness's checkout, byte-identical outputs), from
+    results/simulation/determinism.json when it is committed."""
+    path = data.folder / "determinism.json"
+    if not path.exists():
+        return {"status": NOT_RUN}
+    record = json.loads(path.read_text())
+    layouts = {layout: {"commit": entry.get("commit"), "cells_checked": entry.get("cells_checked"),
+                        "cells_planned": entry.get("cells_planned"), "all_identical": entry.get("all_identical"),
+                        "identical": {cell: item["identical"] for cell, item in entry.get("cells", {}).items()}}
+               for layout, entry in (record.get("layouts") or {}).items()}
+    return {"execution": record.get("execution"), "layouts": layouts, "notes": record.get("notes"),
+            "sha256": regression.sha256(path)}
+
+
 def real_storms(data):
     """The exploratory run on the real storms (results/simulation/real_gendfl.json), summarized: no decision rule."""
     path = data.folder / "real_gendfl.json"
@@ -1663,7 +1678,8 @@ def build(data, check=None, allow_uncommitted=False):
                      for layout in data.blocks for cell, setting, group in cell_fleets(data, layout)},
         **results,
         "inference_check": inference_check(data), "failures": failures(data), "runtime": runtime_table(data),
-        "pilot": pilot_summary(data), "fidelity_check": fidelity(data), "real_storms": real_storms(data),
+        "pilot": pilot_summary(data), "fidelity_check": fidelity(data), "determinism": determinism(data),
+        "real_storms": real_storms(data),
         "deviations": deviations(data),
         "checks_against_replication_files": check,
         "provenance": provenance(data, allow_uncommitted),
