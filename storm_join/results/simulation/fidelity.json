@@ -1,0 +1,361 @@
+{
+  "table_sha256": "43ae4cc8c64287fe4118e435d0efb0a4710068700965ef544fef72517afe0741",
+  "features_sha256": "1d7431cbe92af8830d1d76f4d2be921a2b76fba96fafbfd004697c04d7ec4101",
+  "saved_summary": "storm_join/results/rolling_summary.json",
+  "test_storms": 51,
+  "policies": [
+    {
+      "policy": "unconditional",
+      "saved_p": 0.0,
+      "patched_p": 0.0,
+      "difference": 0.0
+    },
+    {
+      "policy": "size_only",
+      "saved_p": 0.3648703565907474,
+      "patched_p": 0.3648703565907474,
+      "difference": 0.0
+    },
+    {
+      "policy": "practitioner",
+      "saved_p": 0.41162028979975207,
+      "patched_p": 0.41162028979975207,
+      "difference": 0.0
+    },
+    {
+      "policy": "ridge",
+      "saved_p": 0.48392260071549986,
+      "patched_p": 0.48392260071549986,
+      "difference": 0.0
+    },
+    {
+      "policy": "quantile",
+      "saved_p": 0.5034173829318006,
+      "patched_p": 0.5034173829318006,
+      "difference": 0.0
+    },
+    {
+      "policy": "knn",
+      "saved_p": 0.38509737880255746,
+      "patched_p": 0.4415621678705235,
+      "difference": 0.05646478906796604
+    },
+    {
+      "policy": "tree",
+      "saved_p": 0.4137149943466338,
+      "patched_p": 0.4797987286985302,
+      "difference": 0.0660837343518964
+    },
+    {
+      "policy": "rf",
+      "saved_p": 0.4765323160640118,
+      "patched_p": 0.47278739411681575,
+      "difference": -0.003744921947196056
+    },
+    {
+      "policy": "storm_scenarios",
+      "saved_p": 0.42324524915527706,
+      "patched_p": 0.4210825402939171,
+      "difference": -0.002162708861359941
+    },
+    {
+      "policy": "cvar_80",
+      "saved_p": 0.3481340824356356,
+      "patched_p": 0.34925354913136414,
+      "difference": 0.0011194666957285437
+    },
+    {
+      "policy": "cvar_90",
+      "saved_p": 0.4109053194236472,
+      "patched_p": 0.40978717786716573,
+      "difference": -0.001118141556481489
+    },
+    {
+      "policy": "cvar_95",
+      "saved_p": 0.4066793481589778,
+      "patched_p": 0.407159090613063,
+      "difference": 0.0004797424540851636
+    },
+    {
+      "policy": "robust",
+      "saved_p": 0.35398453924405376,
+      "patched_p": 0.34752428321481393,
+      "difference": -0.00646025602923983
+    }
+  ],
+  "changed_selections": {
+    "2018": {
+      "knn": {
+        "saved": {
+          "k": 40
+        },
+        "patched": {
+          "k": 60
+        }
+      },
+      "tree": {
+        "saved": {
+          "max_depth": null,
+          "min_samples_leaf": 5
+        },
+        "patched": {
+          "max_depth": 2,
+          "min_samples_leaf": 5
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 3,
+          "min_samples_leaf": 3,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      },
+      "bandwidth": {
+        "saved": 0.5,
+        "patched": null
+      }
+    },
+    "2019": {
+      "knn": {
+        "saved": {
+          "k": 15
+        },
+        "patched": {
+          "k": 25
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 3,
+          "min_samples_leaf": 16,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      },
+      "bandwidth": {
+        "saved": 0.5,
+        "patched": 1.0
+      }
+    },
+    "2020": {
+      "knn": {
+        "saved": {
+          "k": 5
+        },
+        "patched": {
+          "k": 60
+        }
+      },
+      "tree": {
+        "saved": {
+          "max_depth": 3,
+          "min_samples_leaf": 3
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 10
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      },
+      "bandwidth": {
+        "saved": 0.5,
+        "patched": 1.0
+      },
+      "gamma": {
+        "saved": 8,
+        "patched": 1
+      }
+    },
+    "2021": {
+      "knn": {
+        "saved": {
+          "k": 40
+        },
+        "patched": {
+          "k": 60
+        }
+      },
+      "tree": {
+        "saved": {
+          "max_depth": 2,
+          "min_samples_leaf": 3
+        },
+        "patched": {
+          "max_depth": 2,
+          "min_samples_leaf": 5
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      },
+      "bandwidth": {
+        "saved": 0.5,
+        "patched": 1.0
+      }
+    },
+    "2022": {
+      "knn": {
+        "saved": {
+          "k": 5
+        },
+        "patched": {
+          "k": 10
+        }
+      },
+      "tree": {
+        "saved": {
+          "max_depth": null,
+          "min_samples_leaf": 5
+        },
+        "patched": {
+          "max_depth": 2,
+          "min_samples_leaf": 5
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 6,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      }
+    },
+    "2023": {
+      "tree": {
+        "saved": {
+          "max_depth": 2,
+          "min_samples_leaf": 3
+        },
+        "patched": {
+          "max_depth": 2,
+          "min_samples_leaf": 5
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 3,
+          "min_samples_leaf": 3,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      }
+    },
+    "2024": {
+      "tree": {
+        "saved": {
+          "max_depth": 1,
+          "min_samples_leaf": 3
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 10
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": null,
+          "min_samples_leaf": 16,
+          "max_features": 0.5,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": null,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      }
+    },
+    "2025": {
+      "knn": {
+        "saved": {
+          "k": 40
+        },
+        "patched": {
+          "k": 60
+        }
+      },
+      "tree": {
+        "saved": {
+          "max_depth": 5,
+          "min_samples_leaf": 5
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 10
+        }
+      },
+      "rf": {
+        "saved": {
+          "max_depth": 6,
+          "min_samples_leaf": 3,
+          "max_features": 0.8,
+          "n_estimators": 300
+        },
+        "patched": {
+          "max_depth": 3,
+          "min_samples_leaf": 8,
+          "max_features": 0.5,
+          "n_estimators": 100
+        }
+      }
+    }
+  },
+  "seconds": 16.461763620376587,
+  "provenance": {
+    "commit": "1e4ebc7b9a14e1f9abe44f5afa028f7670585900",
+    "command": "python -m storm_join.simulation_run --fidelity-check --output-dir <scratch>",
+    "note": "run from the main grid's worktree at its commit; this key was added when the report was committed",
+    "source_sha256": "d211bd271b70052b74826090d42c9224f1a8fc3e7709561fed0da4c1d19337e5"
+  }
+}

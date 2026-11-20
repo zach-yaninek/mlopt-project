@@ -1,0 +1,1049 @@
+{
+  "fixed": {
+    "alpha": 0.9,
+    "arm_fleets": {
+      "g0": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g0_80": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g0q": {
+        "B0": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g1": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g2p": {
+        "B0": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g2r": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "g2s": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      },
+      "quantile_fleet": {
+        "B0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "F+": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "I0": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "TC": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ]
+      }
+    },
+    "arms": [
+      "g0",
+      "g0_80",
+      "g2s",
+      "g2r",
+      "g1",
+      "g0q",
+      "g2p",
+      "quantile_fleet"
+    ],
+    "betas": {
+      "g1": 10.0,
+      "g2p": 10.0,
+      "g2r": 10.0,
+      "g2s": 10.0
+    },
+    "calibration_sha256": "d45a4481c5881a89a12ef0fa19118bb68445f2d6390763e0c988cdba848276e2",
+    "cells": {
+      "B0": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "fixed",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "B0",
+        "replications": 30,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "F+": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "fixed",
+        "mechanism": {
+          "beta0": 3.0587790052430712,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 2.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "F+",
+        "replications": 20,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "I0": {
+        "family": "in_family",
+        "fleets": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "fixed",
+        "mechanism": {
+          "log_sigma": [
+            0.9630129054324117,
+            -0.0607816999986017,
+            0.03852570117656573,
+            0.055638448870931945,
+            -0.0639289049800167,
+            0.14419406898691037,
+            0.12202658837839411,
+            -0.10432368140314534,
+            -0.04206289930800149,
+            -0.05955474297782511,
+            -0.04374398021398705,
+            -0.010131288126489205,
+            -0.12784734014284108,
+            0.018289085351249443
+          ],
+          "mu": [
+            -4.979984175049904,
+            -0.3590185650908416,
+            0.04682942795481475,
+            0.055606035419702646,
+            0.21044980918207043,
+            -0.40210438492619555,
+            0.10181574991693582,
+            0.48973934527290425,
+            -0.1721586107711256,
+            0.13392715330372423,
+            -0.05806840530386157,
+            0.2771012367747867,
+            0.34588317458066437,
+            0.4859716979013117
+          ],
+          "r": -0.8898072865975183
+        },
+        "name": "I0",
+        "replications": 20,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "TC": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "fixed",
+        "mechanism": {
+          "beta0": 4.0510534855289135,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.15,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.3415353430079664
+        },
+        "name": "TC",
+        "replications": 20,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      }
+    },
+    "chunk_minutes": 110,
+    "code_sha256": "d2f42c06fde49143f9316d07a34efd0df545a8aad3045cf10f06532ca2947625",
+    "commit": "2b3b256b6bef0c8087dfb7e98115287d974864a4",
+    "draws": {
+      "inference_resamples": 2000,
+      "pseudo_realizations": 200,
+      "s_ref": {
+        "large": 1000,
+        "limit": 40,
+        "small": 4000
+      },
+      "s_ref_el": 10000,
+      "scoring": 20000,
+      "validation": 20000
+    },
+    "g2s_25pct": true,
+    "harness": "fixed",
+    "layout": "fixed",
+    "patches": {
+      "bootstrap_draws": 200,
+      "dispatch": "simulation_dispatch.fast_expected_loss_dispatch",
+      "grids": {
+        "knn": [
+          {
+            "k": 10
+          },
+          {
+            "k": 25
+          },
+          {
+            "k": 60
+          }
+        ],
+        "rf": [
+          {
+            "max_depth": 3,
+            "max_features": 0.5,
+            "min_samples_leaf": 8,
+            "n_estimators": 100
+          },
+          {
+            "max_depth": null,
+            "max_features": 0.5,
+            "min_samples_leaf": 8,
+            "n_estimators": 100
+          }
+        ],
+        "tree": [
+          {
+            "max_depth": 2,
+            "min_samples_leaf": 5
+          },
+          {
+            "max_depth": 3,
+            "min_samples_leaf": 10
+          },
+          {
+            "max_depth": null,
+            "min_samples_leaf": 10
+          }
+        ]
+      },
+      "robust_gammas": [
+        1,
+        4
+      ],
+      "scenario_bandwidths": [
+        null,
+        1.0
+      ],
+      "stubbed": [
+        "frontier",
+        "integer_versions"
+      ]
+    },
+    "pilot": false,
+    "pilot_record": {
+      "differences": [],
+      "frozen_betas": {
+        "g1": 10.0,
+        "g2p": 10.0,
+        "g2r": 10.0,
+        "g2s": 10.0
+      },
+      "g2s_25pct_fitted": true,
+      "path": "storm_join/results/simulation/pilot_gendfl.json",
+      "probe_zero_shares": {
+        "g2r": {
+          "fleet_100pct": 0.1111111111111111,
+          "fleet_50pct": 0.1349206349206349,
+          "primary": 0.11904761904761904
+        },
+        "g2s": {
+          "fleet_100pct": 0.09523809523809523,
+          "fleet_50pct": 0.10317460317460317,
+          "primary": 0.1111111111111111
+        },
+        "g2s_alpha_1": {
+          "fleet_100pct": 0.1111111111111111,
+          "fleet_50pct": 0.11904761904761904,
+          "primary": 0.11904761904761904
+        }
+      },
+      "replications": 3,
+      "sha256": "58f0ffbb43833a8dcc7a69cab26f1696ab7c40e592fef642ee0fb37edb025a2f",
+      "stop_rule": {
+        "g1": true,
+        "g2r": true,
+        "g2s": true
+      }
+    },
+    "plan_sha256": "1dbef792470780468789f24d170019d239bcd106b594c769003b9d1e145dc5fb",
+    "realized_tail_levels": [
+      0.8,
+      0.9
+    ],
+    "s_gen": 500,
+    "seed_root": 20261119,
+    "shrinkage_steps": [],
+    "storm_tail_levels": [
+      0.8,
+      0.9
+    ],
+    "tail_levels": [
+      0.8,
+      0.9,
+      0.95
+    ],
+    "test_seasons": [
+      2023
+    ],
+    "uncommitted": []
+  },
+  "rolling": {
+    "alpha": 0.9,
+    "arms": [
+      "g0"
+    ],
+    "calibration_sha256": "d45a4481c5881a89a12ef0fa19118bb68445f2d6390763e0c988cdba848276e2",
+    "cells": {
+      "B0": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_10pct",
+          "fleet_50pct",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "B0",
+        "replications": 30,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "F+": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 3.0587790052430712,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 2.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "F+",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "F-": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.472291570536326,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 0.5,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "F-",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "N+": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "N+",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": true
+      },
+      "N-": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": true,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "N-",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "R+": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.9118358013577572,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "R+",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "R-": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.20591790067887863,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "R-",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "S": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.208600088054469,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "name": "S",
+        "replications": 15,
+        "shift_seasons": [
+          2021,
+          2022,
+          2023,
+          2024,
+          2025
+        ],
+        "shifted": {
+          "beta0": 2.743296726465352,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 2.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.15,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.494168982095745
+        },
+        "twins": false
+      },
+      "T0": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.362373389317248,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": "inf",
+          "pi_s": 0.0,
+          "pi_u": 0.0,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.591411813002823
+        },
+        "name": "T0",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "TC": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 4.0510534855289135,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.05,
+          "pi_u": 0.15,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.3415353430079664
+        },
+        "name": "TC",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      },
+      "TS": {
+        "family": "declared",
+        "fleets": [
+          "primary",
+          "fleet_100pct"
+        ],
+        "halving": false,
+        "layout": "rolling",
+        "mechanism": {
+          "beta0": 3.9836000880544695,
+          "delta_s": 1.5,
+          "delta_u": 5.0,
+          "gamma0": -0.5864093582280385,
+          "gamma_w": 1.0,
+          "kappa": 1.0,
+          "lam": 1.2050648139575568,
+          "nu": 5.0,
+          "pi_s": 0.2,
+          "pi_u": 0.05,
+          "q_u": 0.5,
+          "rho": 0.8236716027155145,
+          "sigma_a": 0.12,
+          "sigma_b": 0.2,
+          "slopes": [
+            0.1366527208799242,
+            1.9361523220264447,
+            0.004657150889034665,
+            1.121786347710028,
+            -0.4270066786998246
+          ],
+          "tau": 2.4428986698691624
+        },
+        "name": "TS",
+        "replications": 15,
+        "shift_seasons": [],
+        "shifted": null,
+        "twins": false
+      }
+    },
+    "chunk_minutes": 110,
+    "code_sha256": "3c09253bbfd12644102487c85c3fe39cf6738ee71acf972fc5d7aeaa76be3cf3",
+    "commit": "1e4ebc7b9a14e1f9abe44f5afa028f7670585900",
+    "draws": {
+      "inference_resamples": 2000,
+      "pseudo_realizations": 200,
+      "s_ref": {
+        "large": 1000,
+        "limit": 40,
+        "small": 1000
+      },
+      "s_ref_el": 10000,
+      "scoring": 20000,
+      "validation": 20000
+    },
+    "harness": "rolling",
+    "layout": "rolling",
+    "patches": {
+      "bootstrap_draws": 200,
+      "dispatch": "simulation_dispatch.fast_expected_loss_dispatch",
+      "grids": {
+        "knn": [
+          {
+            "k": 10
+          },
+          {
+            "k": 25
+          },
+          {
+            "k": 60
+          }
+        ],
+        "rf": [
+          {
+            "max_depth": 3,
+            "max_features": 0.5,
+            "min_samples_leaf": 8,
+            "n_estimators": 100
+          },
+          {
+            "max_depth": null,
+            "max_features": 0.5,
+            "min_samples_leaf": 8,
+            "n_estimators": 100
+          }
+        ],
+        "tree": [
+          {
+            "max_depth": 2,
+            "min_samples_leaf": 5
+          },
+          {
+            "max_depth": 3,
+            "min_samples_leaf": 10
+          },
+          {
+            "max_depth": null,
+            "min_samples_leaf": 10
+          }
+        ]
+      },
+      "robust_gammas": [
+        1,
+        4
+      ],
+      "scenario_bandwidths": [
+        null,
+        1.0
+      ],
+      "stubbed": [
+        "frontier",
+        "integer_versions"
+      ]
+    },
+    "pilot": false,
+    "plan_sha256": "1dbef792470780468789f24d170019d239bcd106b594c769003b9d1e145dc5fb",
+    "realized_tail_levels": [
+      0.8,
+      0.9
+    ],
+    "s_gen": 500,
+    "seed_root": 20261119,
+    "shrinkage_steps": [
+      1,
+      2
+    ],
+    "storm_tail_levels": [
+      0.8,
+      0.9
+    ],
+    "tail_levels": [
+      0.8,
+      0.9,
+      0.95
+    ],
+    "test_seasons": [
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023,
+      2024,
+      2025
+    ],
+    "uncommitted": []
+  }
+}
