@@ -18,7 +18,12 @@ it unchanged except for its runtime, and scores every captured plan against its 
   storm's real roster and copy and drawn once per storm for every setting. It writes storms.csv.gz, replication.json,
   training.csv.gz and runtime.json into runs/<layout>/<cell>/<replication>/; only runtime.json holds wall-clock
   values, and the simulated table and the raw rolling outputs are kept for replication 0 only.
-- ``extra_arms``: the hook for the generator arms (G0 on Day 3, the Gen-DFL arms on Day 4); it runs none yet.
+- ``extra_arms``: the hook for the generator arms: G0 (``g0_arm``) in both layouts and, in the fixed layout, the
+  Gen-DFL and Ban-Rudin arms of simulation_generator.fixed_layout_arms, each run only at the (cell, setting) pairs
+  its harness block plans for it. An arm that errs, or lacks one of its plans in any season block of a setting where
+  it is planned, is recorded in replication.json and dropped from the replication; the policies are stored per
+  setting, so an arm planned at some fleets only is scored only there. Each arm call returns timing records (per fit
+  and per storm), which go to runtime.json unsummed.
 - ``main``: one chunk of a harness, with its block in config.json, the configuration hash, resumption and the
   110-minute dispatch rule; ``aggregate`` rebuilds the committed aggregates; ``fidelity_check`` runs the patched
   pipeline once on the real table against the saved main run.
@@ -32,8 +37,15 @@ differs from it.
 usage:
   python -m storm_join.simulation_run --layout rolling [--cells B0,F-,...|all] [--replications R] [--workers 4]
          [--output-dir DIR] [--pilot] [--resume] [--slowest SECONDS] [--allow-uncommitted]
+  python -m storm_join.simulation_run --layout fixed --betas g1=B,g2s=B,g2r=B [--arms g0,g0_80,...] [--g2s-25]
+         [--pilot-record FILE] [the options above]
   python -m storm_join.simulation_run --aggregate [--output-dir DIR]
   python -m storm_join.simulation_run --fidelity-check --output-dir DIR
+
+The fixed-layout block records the arms (default: every fixed-layout arm), the frozen betas (G2-p takes G2-s's),
+whether G2-s runs at the 25% fleet, the cells and fleets each arm runs at, S_gen (250 under shrinkage step 4) and,
+with --pilot-record, the Gen-DFL pilot's decision record (path, SHA-256 and its decisions); all are covered by the
+configuration hash.
 
 The default output directory is storm_join/results/simulation; any other must lie outside storm_join/results, and a
 pilot (--pilot, seed root 20261120) never writes inside storm_join/results. Without --resume a chunk refuses to start
@@ -60,6 +72,7 @@ import subprocess
 import time
 import traceback
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
@@ -110,8 +123,16 @@ GAP_TOLERANCE = 1e-9
 INFERENCE_DRAWS = 2000  # the real run's storm-bootstrap draws
 PSEUDO_REALIZATIONS = 200
 INFERENCE_PAIR = ("quantile", "storm_scenarios")
-S_GEN = 500  # generator draws per query roster (recorded in the configuration block; used from Day 3)
-ARMS = {"rolling": ("g0",), "fixed": ("g0",)}  # extra arms per layout; the Gen-DFL arms join on Day 4
+S_GEN = 500  # generator draws per query roster (recorded in the configuration block)
+S_GEN_STEP_4 = 250  # shrinkage step 4
+G0_PLANS = ("gen_mle_el", "gen_mle_cvar_90")
+FIXED_ARMS = ("g0_80", "g2s", "g2r", "g1", "g0q", "g2p", "quantile_fleet")  # simulation_generator.ARM_RUNNERS
+ARMS = {"rolling": ("g0",), "fixed": ("g0", *FIXED_ARMS)}  # every extra arm of each layout, in run order
+FINETUNED = ("g1", "g2s", "g2r", "g2p")  # the arms with a frozen beta (G2-p takes G2-s's)
+BETA_GRID = (0.1, 1.0, 10.0)
+PERFECT_PROXY, PERFECT_PROXY_CELLS = ("g0q", "g2p"), ("B0", "TC", "F+")
+LAYOUT_STEPS = {"rolling": (1, 2, 3, 4, 5), "fixed": (2, 4, 6)}  # the shrinkage steps each harness's pilot can trigger
+PLAN_NAMES = {"g0": G0_PLANS}  # an extra arm's plans (the fixed-layout arms' are simulation_generator.ARM_PLANS)
 CHUNK_MINUTES = 110
 REALIZED_TOLERANCE = 1e-9
 KEEP_MARGIN = 8
@@ -573,32 +594,74 @@ class Draws:
 DRAWS = Draws()
 
 
-def extra_arms(block, setting, fleets, selections, arms, storm_rng=None):
-    """The generator arms' plans for one captured season block and setting: the Day-3/4 hook.
+@dataclass
+class ArmInputs:
+    """What the extra arms read besides the captured block: ``storm_rng(stream, storm_id)``, a storm's per-storm
+    generator (keyed by its real roster and copy; stream 6 gives the planning draws every arm shares), the S_gen
+    draws per query roster, and in the fixed layout the replication's simulation_generator.ArmContext and the frozen
+    betas ({"g1", "g2s", "g2r", "g2p"})."""
 
-    ``fleets`` are the block's captured fleets under ``setting``, ``selections`` the run's choices for that season and
-    ``arms`` the names of the arms to run; ``storm_rng(stream, storm_id)`` returns a storm's generator for a per-storm
-    stream (keyed by its real roster and copy), such as stream 6 for the arms' shared sampling draws. It returns
-    {arm: {"plans": {plan name: crews aligned with block.rows}, "training": [training-log rows], "seconds": float}},
-    or {arm: {"error": message}} for an arm that failed: each arm runs in its own try/except, and a failure is
-    recorded in replication.json without discarding the other arms.
+    storm_rng: Callable
+    s_gen: int = S_GEN
+    context: object = None
+    betas: dict | None = None
+
+
+def plan_names(arm):
+    """The plans an extra arm returns: G0's here, the fixed-layout arms' in simulation_generator.ARM_PLANS."""
+    if arm in PLAN_NAMES:
+        return tuple(PLAN_NAMES[arm])
+    from . import simulation_generator as sg
+
+    if arm not in sg.ARM_PLANS:
+        raise ValueError(f"Unknown extra arm {arm!r}")
+    return tuple(sg.ARM_PLANS[arm])
+
+
+def extra_arms(block, setting, fleets, selections, arms, inputs):
+    """The extra arms' plans for one captured season block and setting: the generator-arm hook.
+
+    ``fleets`` are the block's captured fleets under ``setting``, ``selections`` the run's choices for that season,
+    ``arms`` the arms planned at this (cell, setting) and ``inputs`` an ArmInputs. Each arm runs in its own
+    try/except, so a failure never discards the other arms. Returns {arm: result}: "plans" ({plan name: crews aligned
+    with block.rows}), "training" (training-log rows), "fits" (per-fit summaries) and "cvar_ties"; or "error" with
+    its "traceback"; or "skipped" for an arm that does not run at this setting. Every result also carries "seconds",
+    the call's wall time, and "timing", its timing records (``timing_records``); neither reaches replication.json.
     """
+    season = int(block.rows[0]["season"])
+    samples = getattr(inputs.context, "training_samples", None)
     out = {}
     for arm in arms:
+        events = []
         began = time.perf_counter()
         try:
-            out[arm] = ARM_FUNCTIONS[arm](block, setting, fleets, selections, storm_rng)
+            with instrumented(events):
+                result = dict(run_arm(arm, block, setting, fleets, selections, inputs))
         except Exception as error:  # noqa: BLE001 - recorded, and the other arms keep running
-            out[arm] = {"error": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc(limit=5)}
-        else:
-            out[arm]["seconds"] = time.perf_counter() - began
+            result = {"error": f"{type(error).__name__}: {error}", "traceback": traceback.format_exc(limit=5)}
+        seconds = time.perf_counter() - began
+        result.update(seconds=seconds,
+                      timing=timing_records(arm, season, setting.name, result, events, seconds, samples))
+        out[arm] = result
     return out
 
 
-_FITTED = {}  # per worker process (one replication): fits shared by a block's settings
+def run_arm(arm, block, setting, fleets, selections, inputs):
+    """One arm at one (block, setting): G0 (and test stand-ins) through ARM_FUNCTIONS, every other arm through
+    simulation_generator.fixed_layout_arms with the replication's ArmContext and the frozen betas."""
+    if arm in ARM_FUNCTIONS:
+        return ARM_FUNCTIONS[arm](block, setting, fleets, selections, inputs)
+    if inputs.context is None:
+        raise ValueError(f"{arm} needs the fixed layout's ArmContext")
+    from . import simulation_generator as sg
+
+    return sg.fixed_layout_arms(inputs.context, block, setting, fleets, selections, [arm], inputs.betas or {})[arm]
 
 
-def g0_arm(block, setting, fleets, selections, storm_rng):
+_FITTED = {}  # per process: G0's fit of the block it saw last, shared by that block's settings
+
+
+def g0_arm(block, setting, fleets, selections, inputs):
     """G0, the maximum-likelihood generator: fitted once per season block on all its fitting storms, then planned
     at every setting's fleets from the stream-6 base normals that every arm shares (plans gen_mle_el and
     gen_mle_cvar_90)."""
@@ -607,21 +670,235 @@ def g0_arm(block, setting, fleets, selections, storm_rng):
     from . import simulation_generator as sg
 
     torch.set_num_threads(1)
-    key = ("g0", id(block))
-    fresh = key not in _FITTED
-    if fresh:
-        _FITTED[key] = sg.fit_g0(block)
-    model, standardization, info = _FITTED[key]
+    season = int(block.rows[0]["season"])
+    training, fits = [], []
+    if _FITTED.get("g0", (None,))[0] is not block:
+        began = time.perf_counter()
+        model, standardization, info = sg.fit_g0(block)
+        _FITTED["g0"] = (block, model, standardization, info)
+        training = [{"fit": "g0", "season": season, "step": info["iterations"], "nll": info["nll"]}]
+        fits = [{"fit": "g0", "season": season, "iterations": info["iterations"], "nll": info["nll"],
+                 "seconds": time.perf_counter() - began}]
+    _, model, standardization, _ = _FITTED["g0"]
     expected, risky, details = sg.generator_plans(
         model, standardization, block, fleets, setting,
-        lambda storm_id, counties: sg.storm_normals(storm_rng(sm.GENERATOR, storm_id), S_GEN, counties))
-    training = [{"fit": "g0", "season": int(block.rows[0]["season"]), "step": info["iterations"],
-                 "nll": info["nll"]}] if fresh else []
-    return {"plans": {"gen_mle_el": expected, "gen_mle_cvar_90": risky}, "training": training,
+        lambda storm_id, counties: sg.storm_normals(inputs.storm_rng(sm.GENERATOR, storm_id), inputs.s_gen, counties))
+    return {"plans": {"gen_mle_el": expected, "gen_mle_cvar_90": risky}, "training": training, "fits": fits,
             "cvar_ties": float(np.mean([d.get("tied", False) for d in details])) if details else 0.0}
 
 
 ARM_FUNCTIONS = {"g0": g0_arm}
+
+
+def scenario_count(head, value):
+    """The scenario count of a cached proxy (its scenarios) or true-law draw set (its rows), else None."""
+    try:
+        if head == "proxy":
+            return int(len(value.probabilities))
+        if head == "true":
+            return int(np.shape(value)[0])
+    except (AttributeError, TypeError, IndexError):
+        pass
+    return None
+
+
+@contextlib.contextmanager
+def instrumented(events):
+    """Record the generator arms' timing without changing what they compute, by wrapping three functions of
+    simulation_generator for the duration of the block: ``generator_plans`` with ``storm_plans`` (a "plan" event per
+    query storm: the wall seconds of its expected-loss and CVaR90 plans, the CVaR LP's own seconds, and the scenario
+    and county counts; the pool plans solved while fine-tuning are not events) and ``BlockState.cached`` (a "shared"
+    event per piece a block builds: its exclusive seconds, nested builds subtracted, its inclusive seconds and its
+    nesting depth). Without torch it records nothing."""
+    try:
+        from . import simulation_generator as sg
+    except ImportError:
+        yield
+        return
+    saved_plans, saved_storm, saved_cached = sg.generator_plans, sg.storm_plans, sg.BlockState.cached
+    planning, stack = [], []
+
+    def storm_plans(demand, budget, setting, cvar_plan=True):
+        began = time.perf_counter()
+        result = saved_storm(demand, budget, setting, cvar_plan)
+        if planning:
+            info = result[2] or {}
+            planning[-1].append({"scenarios": int(np.shape(demand)[0]), "counties": int(np.shape(demand)[1]),
+                                 "seconds": time.perf_counter() - began,
+                                 "lp_seconds": float(info.get("seconds", 0.0))})
+        return result
+
+    def generator_plans(*args, **kwargs):
+        planning.append([])
+        try:
+            expected, risky, details = saved_plans(*args, **kwargs)
+        finally:
+            storms = planning.pop()
+        events.extend({"kind": "plan", "storm": detail.get("storm_id"), **timing}
+                      for detail, timing in zip(details, storms))
+        return expected, risky, details
+
+    def cached(state, key, build):
+        if key in state.memo:
+            return state.memo[key]
+        frame = [0.0]
+        stack.append(frame)
+        began = time.perf_counter()
+        try:
+            value = saved_cached(state, key, build)
+        finally:
+            elapsed = time.perf_counter() - began
+            stack.pop()
+            if stack:
+                stack[-1][0] += elapsed
+        head = key if isinstance(key, str) else key[0]
+        events.append({"kind": "shared", "key": key, "seconds": elapsed - frame[0], "inclusive": elapsed,
+                       "depth": len(stack), "scenarios": scenario_count(head, value)})
+        return value
+
+    sg.generator_plans, sg.storm_plans, sg.BlockState.cached = generator_plans, storm_plans, cached
+    try:
+        yield
+    finally:
+        sg.generator_plans, sg.storm_plans, sg.BlockState.cached = saved_plans, saved_storm, saved_cached
+
+
+SHARED_FITS = {"start": "g0_80", "mleq": "g0q", "quantile_fleet": "quantile_fleet"}
+
+
+def timing_records(arm, season, setting, result, events, seconds, samples=None):
+    """One arm call's timing records for runtime.json, appended there unsummed, each with the arm, season and setting:
+
+    - "plan", per query storm (``storm``): the wall seconds of its generator plans, with the scenario count (S_gen),
+      the county count and the CVaR LP's own seconds;
+    - per piece the season block built during the call, its exclusive seconds: the maximum-likelihood fits of G0-80
+      and G0q and quantile_fleet's quantile regressions ("fit"), the out-of-season Ridge forecasts ("forecasts"),
+      each storm's scenario proxy ("proxy", with its scenario count) and true-law draws ("true_draws", with theirs),
+      and each setting's decision problems ("problems": fit "scenario", "true" or "task");
+    - "finetune", per fine-tuning: its seconds without the decision problems built inside it, with its training
+      samples per storm as the scenario count, its pool LPs' seconds and count and its updates;
+    - "fit" for G0's own maximum-likelihood fit, and "call", the call's wall time and outcome.
+    """
+    base = {"arm": arm, "season": season, "setting": setting}
+    records, inside = [], 0.0
+    for event in events:
+        if event["kind"] == "plan":
+            records.append({**base, "storm": event["storm"], "kind": "plan", "scenarios": event["scenarios"],
+                            "counties": event["counties"], "seconds": event["seconds"],
+                            "lp_seconds": event["lp_seconds"]})
+            continue
+        key = event["key"]
+        head = key if isinstance(key, str) else key[0]
+        record = {**base, "seconds": event["seconds"]}
+        if head in SHARED_FITS:
+            record.update(kind="fit", fit=SHARED_FITS[head])
+        elif head == "forecasts":
+            record.update(kind="forecasts", fit="out_of_season_ridge")
+        elif head in ("proxy", "true"):
+            record.update(kind="proxy" if head == "proxy" else "true_draws", storm=key[1],
+                          scenarios=event["scenarios"])
+        elif head == "problems":
+            record.update(kind="problems", fit=key[1], setting=key[2])
+            if event["depth"] == 0:  # built inside the fine-tuning's own timer
+                inside += event["inclusive"]
+        else:
+            record.update(kind="shared", fit=":".join(str(part) for part in (key if isinstance(key, tuple) else (key,))))
+        records.append(record)
+    for fit in result.get("fits", ()):
+        if fit.get("seconds") is None:
+            continue
+        if "updates" in fit:
+            records.append({**base, "fit": fit.get("fit", arm), "kind": "finetune", "scenarios": samples,
+                            "seconds": max(float(fit["seconds"]) - inside, 0.0), "lp_seconds": fit.get("lp_seconds"),
+                            "lp_solves": fit.get("lp_solves"), "updates": fit.get("updates")})
+        else:
+            records.append({**base, "fit": fit.get("fit", arm), "kind": "fit", "seconds": float(fit["seconds"])})
+    outcome = "error" if "error" in result else "skipped" if "skipped" in result else "plans"
+    records.append({**base, "kind": "call", "outcome": outcome, "seconds": seconds})
+    return records
+
+
+def valid_plan(plan, rows):
+    """A plan the scoring can use: finite crews for each of the block's ``rows`` rows."""
+    try:
+        values = np.asarray(plan, dtype=float)
+    except (TypeError, ValueError):
+        return False
+    return values.shape == (rows,) and bool(np.isfinite(values).all())
+
+
+def settle_arms(plan, groups, results):
+    """Which planned arms are scored, and at which settings.
+
+    ``plan`` maps each extra arm planned in the cell to the settings it runs at, ``groups`` are the captured season
+    blocks and ``results[(arm, season, setting)]`` the hook's results. A "skipped" result is not a failure: an arm
+    skipped in every season block of a setting is not scored there. An arm that errs at a setting where it is
+    planned, lacks one of its plans in any season block of such a setting (or returns one that is not a finite plan
+    of the block's rows), or is skipped in only some of that setting's blocks, is recorded in "failed" with the
+    season, the setting and the error or missing plan, and is dropped from the replication. The scored arms' plans
+    are added to the captures. Returns the arms record of replication.json (no wall-clock values), the extra plan
+    names scored per setting, the training-log rows of the scored arms, every call's timing records, the seconds per
+    arm and the failures' tracebacks (the last three for runtime.json).
+    """
+    seasons = [(int(block.rows[0]["season"]), block, items) for block, items in groups]
+    setting_names = [item.setting.name for item in seasons[0][2]] if seasons else []
+    failed, skipped, scored = {}, {}, {}
+    for arm, settings in plan.items():
+        names = plan_names(arm)
+        for name in settings:
+            found = [(season, block, results.get((arm, season, name))) for season, block, _ in seasons]
+            if found and all(result is not None and "skipped" in result and "error" not in result
+                             for _, _, result in found):
+                skipped.setdefault(arm, []).extend({"season": season, "setting": name, "reason": result["skipped"]}
+                                                   for season, _, result in found)
+                continue
+            problems = []
+            for season, block, result in found:
+                where = {"season": season, "setting": name}
+                if result is None or "error" in result:
+                    problems.append({**where, "error": "not run" if result is None else result["error"]})
+                    continue
+                plans = result.get("plans") or {}
+                for plan_name in names:
+                    if plan_name not in plans:
+                        problems.append({**where, "missing_plan": plan_name,
+                                         **({"skipped": result["skipped"]} if "skipped" in result else {})})
+                    elif not valid_plan(plans[plan_name], len(block.rows)):
+                        problems.append({**where, "invalid_plan": plan_name})
+            if problems:
+                failed.setdefault(arm, []).extend(problems)
+            else:
+                scored.setdefault(arm, []).append(name)
+    scored = {arm: settings for arm, settings in scored.items() if arm not in failed}
+    extra_names = {name: () for name in setting_names}
+    for season, _, items in seasons:
+        for item in items:
+            names = []
+            for arm in plan:
+                if item.setting.name in scored.get(arm, ()):
+                    result = results[(arm, season, item.setting.name)]
+                    for plan_name in plan_names(arm):
+                        item.plans[plan_name] = np.asarray(result["plans"][plan_name], dtype=float)
+                    names.extend(plan_names(arm))
+            extra_names[item.setting.name] = tuple(names)
+    training, timing, seconds, fits, ties, tracebacks = [], [], {}, [], [], []
+    for (arm, season, name), result in results.items():
+        timing.extend(result.get("timing", ()))
+        seconds[arm] = seconds.get(arm, 0.0) + float(result.get("seconds", 0.0))
+        if "traceback" in result:
+            tracebacks.append({"arm": arm, "season": season, "setting": name, "traceback": result["traceback"]})
+        if name not in scored.get(arm, ()):
+            continue
+        training.extend({"arm": arm, "setting": name, **row} for row in result.get("training", ()))
+        fits.extend({"arm": arm, "setting": name, **{key: value for key, value in fit.items() if "seconds" not in key}}
+                    for fit in result.get("fits", ()))
+        if "cvar_ties" in result:
+            ties.append({"arm": arm, "season": season, "setting": name, "share": result["cvar_ties"]})
+    record = {"planned": {name: [arm for arm in plan if name in plan[arm]] for name in setting_names},
+              "scored": {name: [arm for arm in plan if name in scored.get(arm, ())] for name in setting_names},
+              "run": [arm for arm in plan if arm in scored], "failed": failed, "skipped": skipped, "fits": fits,
+              "cvar_ties": ties}
+    return record, extra_names, training, timing, seconds, tracebacks
 
 
 class Stopwatch:
