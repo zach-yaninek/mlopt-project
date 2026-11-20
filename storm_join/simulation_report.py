@@ -99,6 +99,12 @@ RECORDED_DEVIATIONS = (
              "(the Day-4 review's finding A-1, fixed in 77bd51f before the Gen-DFL pilot). G2-s and G2-p are "
              "unchanged, since their maximum does not depend on earlier plans.",
      "affects": "G2-r's early stopping, its stop-rule criterion and its frozen beta"},
+    {"id": "pilot-curves-file",
+     "text": "The Gen-DFL pilot's training curves and gradient-probe rows are committed as "
+             "gendfl_training_pilot.csv.gz and gendfl_probe_pilot.csv.gz (every row flagged pilot, with each fit's "
+             "beta) beside gendfl_training.csv.gz rather than inside it, because that aggregate is rebuilt from the "
+             "harnesses' replications after every chunk and has no beta column.",
+     "affects": "no result (file layout only)"},
 )
 
 
@@ -1259,7 +1265,10 @@ def inference_check(data):
             "coverage_pooled": None if covered_b is None else {
                 "covered": covered_b, "share": covered_b / len(chosen),
                 "clopper_pearson": clopper_pearson(covered_b, len(chosen))},
-            "pseudo_realizations": pseudo}
+            "pseudo_realizations": pseudo,
+            "per_replication": [{"replication": r, "realized": float(v), "interval": [float(a), float(b)],
+                                 "same_storm_p_pf": float(t)}
+                                for r, v, a, b, t in zip(reps, realized, low, high, population)]}
     pair_rows = sorted((r for r in rows if r["statistic"] == "P_difference"), key=lambda r: int(r["replication"]))
     if pair_rows:
         low = np.array([number(r["realized_lo"]) for r in pair_rows])
@@ -1269,6 +1278,9 @@ def inference_check(data):
         covered = int(np.sum((low <= population) & (population <= high)))
         out["paired_difference"] = {
             "pair": pair_rows[0]["policy"], "replications": len(pair_rows),
+            "per_replication": [{"replication": int(r["replication"]), "realized": number(r["realized"]),
+                                 "interval": [float(a), float(b)], "population": float(t)}
+                                for r, a, b, t in zip(pair_rows, low, high, population)],
             "coverage": {"covered": covered, "share": covered / len(pair_rows),
                          "clopper_pearson": clopper_pearson(covered, len(pair_rows))},
             "excludes_zero": {"population_positive": {"replications": int(np.sum(population > 0)),
