@@ -2,6 +2,12 @@
 <html lang="en-GB" data-theme="dark">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+try {
+  const choice = localStorage.getItem('milton-dispatch-theme');
+  if (choice === 'light' || choice === 'dark') document.documentElement.dataset.theme = choice;
+} catch {}
+</script>
 <title>Milton Crew Dispatch</title>
 <meta name="description" content="Dispatcher replay of the fixed 25-crew allocation for Hurricane Milton (AL142024): read Advisory 11, compare two plans, commit, then review the outcome in hindsight.">
 <style>
@@ -353,6 +359,277 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
 @media (forced-colors: active) {
   .chip, .swatch { forced-color-adjust: none; }
 }
+/* CONTACT controls. Copy this file with contact.js. MIT, Ship Notes. */
+:where([data-ct-profile]) {
+  --ct-accent: #ff6a3c;
+  --ct-ink: #252320;
+  --ct-paper: #f3eee6;
+  --ct-ease: cubic-bezier(.2, 0, 0, 1);
+  --ct-time: 240ms;
+  --ct-thumb-bg: linear-gradient(155deg, #fffefa 0%, #eee6db 72%, #d5c8b6 100%);
+  --ct-thumb-dot: #ed754c;
+  --ct-mark: #fff9ee;
+  --ct-on-text: #2b211b;
+}
+
+/* themes: put data-ct-theme on the same element as data-ct-profile */
+:where([data-ct-theme="ice"]) {
+  --ct-accent: #8fd0ff;
+  --ct-thumb-bg: linear-gradient(155deg, #ffffff 0%, #eef4fb 72%, #c9d6e6 100%);
+  --ct-thumb-dot: #4f9fe6;
+  --ct-mark: #0e2236;
+  --ct-on-text: #0e2236;
+}
+:where([data-ct-theme="lime"]) {
+  --ct-accent: #c4ff3d;
+  --ct-thumb-bg: linear-gradient(155deg, #5c5e64 0%, #1d1d21 58%, #09090b 100%);
+  --ct-thumb-dot: #c4ff3d;
+  --ct-mark: #152006;
+  --ct-on-text: #152006;
+}
+:where([data-ct-theme="violet"]) {
+  --ct-accent: #8b6cff;
+  --ct-thumb-bg: linear-gradient(155deg, #ffffff 0%, #f0edff 72%, #cfc8f0 100%);
+  --ct-thumb-dot: #7a5cff;
+  --ct-mark: #ffffff;
+  --ct-on-text: #ffffff;
+}
+
+:where([data-ct-profile="precise"]) { --ct-time: 150ms; --ct-ease: cubic-bezier(.18, .82, .25, 1); }
+:where([data-ct-profile="springy"]) { --ct-time: 420ms; --ct-ease: cubic-bezier(.19, 1.32, .32, 1); }
+
+.ct-switch, .ct-check {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.ct-switch { width: 84px; height: 50px; }
+.ct-check { width: 50px; height: 50px; }
+.ct-switch input, .ct-check input {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.ct-switch__track {
+  --ct-x: 0px;
+  --ct-stretch: 0px;
+  position: relative;
+  display: block;
+  width: 84px;
+  height: 46px;
+  border-radius: 23px;
+  background: #c7c0b5;
+  box-shadow: inset 0 2px 4px #675c4e45, inset 0 0 0 1px #5e544a36, 0 2px 0 #fff9;
+  transition: background var(--ct-time) var(--ct-ease), box-shadow var(--ct-time) var(--ct-ease);
+}
+.ct-switch input:checked + .ct-switch__track {
+  background: var(--ct-accent);
+  box-shadow: inset 0 2px 5px #0000004d, inset 0 0 0 1px #00000026, 0 2px 0 #fff9;
+}
+.ct-switch__track::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: inherit;
+  background: linear-gradient(180deg, #fff5, transparent 42%);
+  pointer-events: none;
+}
+.ct-switch__thumb {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  display: grid;
+  place-items: center;
+  width: calc(32px + var(--ct-stretch));
+  height: 32px;
+  border-radius: 18px;
+  transform: translateX(var(--ct-x)) scale(var(--ct-thumb-scale, 1));
+  background: var(--ct-thumb-bg);
+  box-shadow: 0 1px 1px #fff8 inset, 0 1px 2px #2a1b1466, 0 3px 7px #2a1b144d;
+}
+.ct-switch__thumb::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a9a093;
+  box-shadow: inset 0 1px 2px #534c44a0, 0 1px 0 #fff9;
+  opacity: .72;
+  transition: opacity var(--ct-time) var(--ct-ease), background var(--ct-time) var(--ct-ease);
+}
+.ct-switch input:checked + .ct-switch__track .ct-switch__thumb::after { background: var(--ct-thumb-dot); opacity: 1; }
+.ct-switch.is-pressed { --ct-thumb-scale: .96; }
+.ct-switch input:focus-visible + .ct-switch__track,
+.ct-check input:focus-visible + .ct-check__box { outline: 3px solid var(--ct-ink); outline-offset: 4px; }
+
+.ct-check__box {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: #d1c9bd;
+  box-shadow: inset 0 2px 5px #6d615447, inset 0 0 0 1px #554b403b, 0 2px 0 #fff9;
+  transform: scale(var(--ct-check-scale, 1));
+  transition: transform var(--ct-time) var(--ct-ease), background var(--ct-time) var(--ct-ease), box-shadow var(--ct-time) var(--ct-ease);
+}
+.ct-check__box::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: 8px;
+  background: linear-gradient(160deg, #fff9, #fff1 34%, transparent 80%);
+  pointer-events: none;
+}
+.ct-check input:checked + .ct-check__box {
+  background: var(--ct-accent);
+  box-shadow: inset 0 2px 5px #0000004d, inset 0 0 0 1px #00000026, 0 2px 0 #fff9;
+}
+.ct-check.is-pressed { --ct-check-scale: .91; }
+.ct-check__mark {
+  position: relative;
+  width: 27px;
+  height: 27px;
+  fill: none;
+  stroke: var(--ct-mark);
+  stroke-width: 3.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 31;
+  stroke-dashoffset: 31;
+  filter: drop-shadow(0 1px 1px #7d2c1e99);
+  transition: stroke-dashoffset calc(var(--ct-time) * 1.2) var(--ct-ease);
+}
+.ct-check input:checked + .ct-check__box .ct-check__mark { stroke-dashoffset: 0; }
+
+.ct-segment {
+  width: min(100%, 324px);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ct-segment__track {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--ct-segments, 3), minmax(0, 1fr));
+  min-height: 54px;
+  padding: 5px;
+  border-radius: 17px;
+  background: #2a2927;
+  box-shadow: inset 0 2px 7px #0909089c, 0 2px 0 #fff9;
+  isolation: isolate;
+}
+.ct-segment__plate {
+  --ct-index: 0;
+  --ct-lean: 0deg;
+  position: absolute;
+  z-index: 0;
+  top: 5px;
+  bottom: 5px;
+  left: 5px;
+  width: calc((100% - 10px) / var(--ct-segments, 3));
+  border-radius: 12px;
+  background: var(--ct-accent);
+  box-shadow: inset 0 1px 1px #fff6, 0 2px 6px #0008;
+  transform: translateX(calc(var(--ct-index) * 100%)) skewX(var(--ct-lean));
+}
+.ct-segment label {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 44px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ct-segment input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ct-segment label span {
+  position: relative;
+  pointer-events: none;
+  color: #e9e3d8b8;
+  font: 700 11px/1 Arial, sans-serif;
+  letter-spacing: .055em;
+  text-transform: uppercase;
+  transition: color var(--ct-time) var(--ct-ease), transform var(--ct-time) var(--ct-ease);
+}
+.ct-segment input:checked + span { color: var(--ct-on-text); }
+.ct-segment label:active span { transform: scale(.96); }
+.ct-segment input:focus-visible + span { outline: 2px solid #fff; outline-offset: 6px; border-radius: 2px; }
+
+.ct-range { --ct-fill: 68%; display: flex; align-items: center; gap: 20px; min-width: 0; width: min(100%, 324px); }
+.ct-range input[type="range"] {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.ct-range input[type="range"]::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--ct-accent) 0 var(--ct-fill), #c7c0b5 var(--ct-fill) 100%);
+  box-shadow: inset 0 1px 2px #5d52464f, 0 1px 0 #fff8;
+}
+.ct-range input[type="range"]::-moz-range-track {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--ct-accent) 0 var(--ct-fill), #c7c0b5 var(--ct-fill) 100%);
+  box-shadow: inset 0 1px 2px #5d52464f, 0 1px 0 #fff8;
+}
+.ct-range input[type="range"]::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+  margin-top: -8px;
+  border: 4px solid #f9f2e9;
+  border-radius: 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: var(--ct-accent);
+  box-shadow: 0 1px 2px #20191480, 0 3px 6px #20191455;
+  transition: box-shadow var(--ct-time) var(--ct-ease), scale var(--ct-time) var(--ct-ease);
+}
+.ct-range input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 4px solid #f9f2e9;
+  border-radius: 50%;
+  background: var(--ct-accent);
+  box-shadow: 0 1px 2px #20191480, 0 3px 6px #20191455;
+}
+.ct-range input[type="range"]:hover::-webkit-slider-thumb,
+.ct-range input[type="range"]:active::-webkit-slider-thumb { scale: 1.12; }
+.ct-range input[type="range"]:focus-visible { outline: 3px solid var(--ct-ink); outline-offset: 0; border-radius: 8px; }
+.ct-range output { min-width: 3ch; color: var(--ct-ink); font: 700 28px/1 Arial, sans-serif; font-variant-numeric: tabular-nums; text-align: right; }
+
+.ct-switch input:disabled + .ct-switch__track,
+.ct-check input:disabled + .ct-check__box { opacity: .52; filter: grayscale(.55); }
+.ct-segment input:disabled + span { opacity: .38; }
+.ct-range input:disabled { opacity: .5; cursor: not-allowed; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-switch__track, .ct-switch__thumb::after, .ct-check__box, .ct-check__mark,
+  .ct-segment label span, .ct-range input[type="range"]::-webkit-slider-thumb { transition-duration: 0ms; }
+}
+
+
 /* Advisory masthead and operational workspace */
 :root[data-theme="dark"]{--bg:#0a0a0a;--panel:#101216;--surface:#171a20;--surface-2:#20242a;--line:#2a2d33;--line-strong:#484e57;--bar-bg:#0a0a0a;--cobalt:#7caeff;--cobalt-soft:#172942;--btn-bg:#1555c6;--btn-ink:#fff;--btn-hover:#246bdd;--font-sans:Geist,Inter,Arial,sans-serif;--font-serif:var(--font-sans);--font-mono:Inter,Arial,sans-serif}
 html{scrollbar-gutter:stable}body{margin:0}
@@ -373,7 +650,234 @@ h3,.dialog h2{letter-spacing:-.028em;font-weight:520}
 .panel{border-radius:6px}.rail-step.is-current{border-color:transparent;border-left-color:var(--cobalt);border-radius:2px;background:#141d2a}
 graph-view{display:block;height:clamp(310px,45vh,510px);--graph-bg:#0e1725;--graph-radius:6px}
 @media(prefers-reduced-motion:reduce){graph-view{display:none}}
+:root[data-theme="light"]{color-scheme:light;--font-sans:Geist,Inter,Arial,sans-serif;--font-serif:var(--font-sans);--font-mono:Inter,Arial,sans-serif;--bar-bg:#fff;--bar-ink:#14243a;--bar-line:#d4dce7;--btn-bg:#1555c6;--btn-ink:white;--btn-hover:#10479f}
+[data-theme="light"] .page-head{background:#dce9fb;color:#102c52}
+[data-theme="light"] .mast-map path{fill:#bbd4f6;stroke:#789ecb}
+[data-theme="light"] .page-head:before{background:linear-gradient(90deg,#f3f7fee8,#eff6ffc9 65%,#e9f2ff70)}
+[data-theme="light"] :is(.page-head .eyebrow,.page-head .phase,.step-kicker,.log-title,.rail-group,.replay-tag){color:#43556e}
+[data-theme="light"] .rail-step.is-current{background:var(--cobalt-soft)}
+[data-theme="light"] .btn-bar{border-color:var(--bar-line)}
+[data-theme="light"] .btn-bar:hover{background:var(--surface)}
+.ct-segment{--ct-accent:var(--btn-bg);--ct-on-text:#fff;width:auto;min-width:0}
+.ct-segment__track{min-height:36px;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;box-shadow:none}
+.ct-segment__plate{border-radius:3px;box-shadow:none}
+.ct-segment label{min-height:28px;padding:0 9px}
+.ct-segment label span{font:500 13px var(--font-sans);letter-spacing:0;text-transform:none;color:var(--ink)}
+.ct-segment input:focus-visible + span{outline-color:var(--cobalt);outline-offset:2px}
+@keyframes draw-track{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:no-preference){.track-reveal{animation:draw-track 900ms ease-out both}}
+@media(max-width:520px){.bar-right{gap:5px}.app-bar-inner{gap:5px;flex-wrap:wrap}.bar-right .ct-segment label{padding-inline:5px}}
 </style>
+<script>/* CONTACT: small controls with weight. MIT, Ship Notes. */
+(() => {
+  'use strict';
+
+  const THEMES = ['orange', 'ice', 'lime', 'violet'];
+  const PROFILES = Object.freeze({
+    precise: { stiffness: 980, damping: 64, press: 0.065 },
+    cushioned: { stiffness: 390, damping: 38, press: 0.11 },
+    springy: { stiffness: 560, damping: 23, press: 0.14 }
+  });
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+  const mounted = new WeakMap();
+
+  function mount(root = document.documentElement) {
+    const profileRoot = root?.nodeType === 9 ? root.documentElement : root;
+    if (!root?.querySelectorAll || !profileRoot?.setAttribute) {
+      throw new TypeError('ContactControls.mount expects an Element or Document');
+    }
+    if (mounted.has(profileRoot)) return mounted.get(profileRoot);
+    const initialProfile = profileRoot.getAttribute('data-ct-profile');
+    let profileName = Object.hasOwn(PROFILES, initialProfile) ? initialProfile : 'cushioned';
+    const animations = [];
+    const listeners = [];
+    const refreshers = [];
+    let destroyed = false;
+    const on = (node, event, handler, options) => {
+      node.addEventListener(event, handler, options);
+      listeners.push(() => node.removeEventListener(event, handler, options));
+    };
+
+    function spring(initial, paint) {
+      let position = initial;
+      let velocity = 0;
+      let target = initial;
+      let frameId = 0;
+      let previous = 0;
+      paint(position, velocity);
+
+      function frame(now) {
+        if (!previous) previous = now;
+        let remaining = Math.min((now - previous) / 1000, 0.05);
+        previous = now;
+        const { stiffness, damping } = PROFILES[profileName];
+        while (remaining > 0) {
+          const step = Math.min(remaining, 1 / 120);
+          velocity += ((target - position) * stiffness - velocity * damping) * step;
+          position += velocity * step;
+          remaining -= step;
+        }
+        paint(position, velocity);
+        if (Math.abs(target - position) < 0.001 && Math.abs(velocity) < 0.015) {
+          position = target;
+          velocity = 0;
+          paint(position, velocity);
+          frameId = 0;
+          previous = 0;
+        } else {
+          frameId = requestAnimationFrame(frame);
+        }
+      }
+
+      function set(value) {
+        target = value;
+        if (reduceMotion.matches) {
+          if (frameId) cancelAnimationFrame(frameId);
+          frameId = 0;
+          previous = 0;
+          position = value;
+          velocity = 0;
+          paint(position, velocity);
+        } else if (!frameId) {
+          frameId = requestAnimationFrame(frame);
+        }
+      }
+
+      const api = {
+        set,
+        stop() { if (frameId) cancelAnimationFrame(frameId); frameId = 0; },
+        settle() { set(target); }
+      };
+      animations.push(api);
+      return api;
+    }
+
+    root.querySelectorAll('[data-contact-switch]').forEach(wrapper => {
+      const input = wrapper.querySelector('input[type="checkbox"]');
+      const track = wrapper.querySelector('.ct-switch__track');
+      if (!input || !track) return;
+      let pressed = false;
+      const animator = spring(Number(input.checked), (position, velocity) => {
+        const stretch = clamp(Math.abs(velocity) * 0.9, 0, 10);
+        track.style.setProperty('--ct-x', `${(38 * position - stretch / 2).toFixed(2)}px`);
+        track.style.setProperty('--ct-stretch', `${stretch.toFixed(2)}px`);
+      });
+      const sync = () => animator.set(Number(input.checked));
+      refreshers.push(sync);
+      const press = () => {
+        pressed = true;
+        wrapper.classList.add('is-pressed');
+        animator.set(clamp(Number(input.checked) + (input.checked ? -1 : 1) * PROFILES[profileName].press, 0, 1));
+      };
+      const release = () => {
+        if (!pressed) return;
+        pressed = false;
+        wrapper.classList.remove('is-pressed');
+        sync();
+      };
+      on(input, 'pointerdown', press);
+      on(input, 'pointerup', release);
+      on(input, 'pointercancel', release);
+      on(window, 'pointerup', release);
+      on(window, 'pointercancel', release);
+      on(input, 'change', sync);
+      on(input, 'keydown', event => { if (event.code === 'Space' && !event.repeat) press(); });
+      on(input, 'keyup', event => { if (event.code === 'Space') release(); });
+      on(input, 'blur', release);
+      on(window, 'blur', release);
+    });
+
+    root.querySelectorAll('[data-contact-check]').forEach(wrapper => {
+      const input = wrapper.querySelector('input[type="checkbox"]');
+      if (!input) return;
+      const press = () => wrapper.classList.add('is-pressed');
+      const release = () => wrapper.classList.remove('is-pressed');
+      on(input, 'pointerdown', press);
+      on(input, 'pointerup', release);
+      on(input, 'pointercancel', release);
+      on(window, 'pointerup', release);
+      on(window, 'pointercancel', release);
+      on(input, 'keydown', event => { if (event.code === 'Space') press(); });
+      on(input, 'keyup', event => { if (event.code === 'Space') release(); });
+      on(input, 'blur', release);
+      on(window, 'blur', release);
+    });
+
+    root.querySelectorAll('[data-contact-segment]').forEach(wrapper => {
+      const inputs = Array.from(wrapper.querySelectorAll('input[type="radio"]'));
+      const plate = wrapper.querySelector('.ct-segment__plate');
+      if (!inputs.length || !plate) return;
+      const currentIndex = () => Math.max(0, inputs.findIndex(input => input.checked));
+      const animator = spring(currentIndex(), (position, velocity) => {
+        plate.style.setProperty('--ct-index', position.toFixed(4));
+        plate.style.setProperty('--ct-lean', `${clamp(velocity * 0.75, -10, 10).toFixed(2)}deg`);
+      });
+      wrapper.style.setProperty('--ct-segments', String(inputs.length));
+      refreshers.push(() => animator.set(currentIndex()));
+      inputs.forEach((input, index) => on(input, 'change', () => {
+        if (input.checked) animator.set(index);
+      }));
+    });
+
+    root.querySelectorAll('[data-contact-range]').forEach(wrapper => {
+      const input = wrapper.querySelector('input[type="range"]');
+      const output = wrapper.querySelector('output');
+      if (!input) return;
+      const sync = () => {
+        const min = input.min === '' ? 0 : Number(input.min);
+        const max = input.max === '' ? 100 : Number(input.max);
+        const value = Number(input.value);
+        const fill = max > min ? clamp((value - min) / (max - min), 0, 1) * 100 : 0;
+        wrapper.style.setProperty('--ct-fill', `${fill}%`);
+        if (output) output.value = String(value).padStart(2, '0');
+      };
+      sync();
+      refreshers.push(sync);
+      on(input, 'input', sync);
+      on(input, 'change', sync);
+    });
+
+    function setProfile(name) {
+      if (!Object.hasOwn(PROFILES, name)) return false;
+      profileName = name;
+      profileRoot.setAttribute('data-ct-profile', name);
+      animations.forEach(animation => animation.settle());
+      return true;
+    }
+
+    function refresh() { refreshers.forEach(sync => sync()); }
+    const forms = new Set(Array.from(root.querySelectorAll('input'), input => input.form).filter(Boolean));
+    forms.forEach(form => on(form, 'reset', () => requestAnimationFrame(() => { if (!destroyed) refresh(); })));
+    function setTheme(name) {
+      if (name && !THEMES.includes(name)) return false;
+      if (name) profileRoot.setAttribute('data-ct-theme', name); else profileRoot.removeAttribute('data-ct-theme');
+      return true;
+    }
+    setProfile(profileName);
+    const api = {
+      setProfile,
+      setTheme,
+      getTheme: () => profileRoot.getAttribute('data-ct-theme') || 'orange',
+      getProfile: () => profileName,
+      refresh,
+      destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        listeners.forEach(remove => remove());
+        animations.forEach(animation => animation.stop());
+        mounted.delete(profileRoot);
+      }
+    };
+    mounted.set(profileRoot, api);
+    return api;
+  }
+
+  window.ContactControls = { mount, profiles: Object.keys(PROFILES) };
+})();
+
+</script>
 <script>// <graph-view> - Obsidian-style graph view. One file, no libraries.
 // Physics runs in a Web Worker with the same forces Obsidian ships:
 // center .1, link 1, distance 250, repel -1000, velocity *.6, cools down in ~300 ticks at 60/s.
@@ -789,11 +1293,19 @@ onmessage = ({ data: m }) => {
   }
 
   function Segmented({ name, legend, value, options, onChange }) {
-    return h('fieldset', { className: 'seg' },
-      h('legend', { className: 'seg-legend' }, legend),
-      h('div', { className: 'seg-track' }, options.map(([v, label]) => h('label', { key: v, className: 'seg-opt' + (v === value ? ' is-on' : ''), htmlFor: name + '-' + v },
-        h('input', { type: 'radio', id: name + '-' + v, name, value: v, checked: v === value, onChange: () => onChange(v) }),
-        h('span', null, label)))));
+    const wrapper = useRef(null);
+    React.useLayoutEffect(() => {
+      const control = ContactControls.mount(wrapper.current);
+      return () => control.destroy();
+    }, [name, options.length]);
+    return h('div', {ref:wrapper, 'data-ct-profile':'precise'},
+      h('fieldset', {className:'ct-segment', 'data-contact-segment':''},
+        h('legend',{className:name === 'theme' ? 'sr-only' : 'seg-legend'},legend),
+        h('div',{className:'ct-segment__track'},
+          h('span',{className:'ct-segment__plate','aria-hidden':true}),
+          options.map(([v,label]) => h('label',{key:v},
+            h('input',{type:'radio',name,value:v,checked:value===v,onChange:()=>onChange(v)}),
+            h('span',null,label))))));
   }
 
   function StepNav({ back, next, nextLabel, nextDisabled }) {
@@ -891,6 +1403,7 @@ onmessage = ({ data: m }) => {
         h('title', { id: id + '-t' }, label),
         h('desc', { id: id + '-d' }, summary),
         h('defs', null,
+          mode !== 'plan' && h('mask',{id:id+'-draw',maskUnits:'userSpaceOnUse',x:0,y:0,width:W,height:H},h('polyline',{className:'track-reveal',points:mode==='advisory'?fcLine:btLine,pathLength:1,strokeDasharray:'1 1',stroke:'white',strokeWidth:18,fill:'none'})),
           h('clipPath', { id: id + '-cf' }, h('rect', { x: 0, y: 0, width: W, height: H })),
           h('clipPath', { id: id + '-ci' }, h('rect', { x: ins.x, y: ins.y, width: ins.w, height: ins.h }))),
         h('rect', { x: 0, y: 0, width: W, height: H, fill: 'var(--map-sea)' }),
@@ -900,9 +1413,9 @@ onmessage = ({ data: m }) => {
           h('g', { clipPath: 'url(#' + id + '-ci)' }, D.inset.map(pathEl)),
           h('text', { x: ins.x + 14, y: ins.y + 34, fontSize: 26, className: 'halo' }, 'South Carolina (inset)')),
         h('g', { clipPath: 'url(#' + id + '-cf)', pointerEvents: 'none' },
-          h('polyline', { points: fcLine, fill: 'none', stroke: 'var(--track)', strokeWidth: mode === 'advisory' ? 4 : 3, strokeDasharray: '16 10',
+          h('polyline', { points: fcLine, mask:mode==='advisory'?'url(#'+id+'-draw)':undefined, fill: 'none', stroke: 'var(--track)', strokeWidth: mode === 'advisory' ? 4 : 3, strokeDasharray: '16 10',
             strokeLinecap: 'round', opacity: mode === 'plan' ? 0.6 : 0.9 }),
-          mode === 'hindsight' ? h('polyline', { points: btLine, fill: 'none', stroke: 'var(--track)', strokeWidth: 4, strokeLinejoin: 'round' }) : null,
+          mode === 'hindsight' ? h('polyline', { points: btLine, mask:'url(#'+id+'-draw)', fill: 'none', stroke: 'var(--track)', strokeWidth: 4, strokeLinejoin: 'round' }) : null,
           mode === 'hindsight' && landfall ? h('path', { d: 'M' + landfall.x + ' ' + (landfall.y - 12) + 'l12 12-12 12-12-12z', fill: 'var(--bg)', stroke: 'var(--track)', strokeWidth: 3.5 }) : null),
         countyLabels,
         h('g', null, symbols),
@@ -1414,6 +1927,12 @@ onmessage = ({ data: m }) => {
 
   // ----- app ------------------------------------------------------------------------------------------
   function App({ D }) {
+    const [theme,setTheme] = useState(document.documentElement.dataset.theme);
+    function changeTheme(value) {
+      document.documentElement.dataset.theme = value;
+      setTheme(value);
+      try { localStorage.setItem('milton-dispatch-theme', value); } catch {}
+    }
     const [step, setStep] = useState(1);
     const [planB, setPlanB] = useState('knn');
     const [view, setView] = useState('map');
@@ -1474,6 +1993,7 @@ onmessage = ({ data: m }) => {
         h('div', { className: 'brand' }, h(BrandMark), h('span', { className: 'brand-name' }, 'Crew Planner'),
           h('span', { className: 'brand-sep', 'aria-hidden': 'true' }), h('span', { className: 'case-id' }, 'AL142024 · Milton · Advisory 11')),
         h('div', { className: 'bar-right' },
+          h(Segmented,{name:'theme',legend:'Colour theme',value:theme,options:[['light','Light'],['dark','Dark']],onChange:changeTheme}),
           h('span', { className: 'replay-tag' }, 'Replay · not operational'),
           h('button', { type: 'button', className: 'btn-bar', onClick: () => setMethodOpen(true) }, 'Data & method')))),
       h('div', { className: 'workspace' },

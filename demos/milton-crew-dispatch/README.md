@@ -15,3 +15,5 @@ In **Compare plans**, change the Plan B model. County circles resize in place an
 The 50 county rows are Hurricane Milton (`AL142024`) from `expected_allocation_counties.csv` at `zach-yaninek/mlopt-project` commit `bcd0d8093d19569747e57c67908cfeceb8353663`. The page recomputes all seven policy losses from that fixture and checks them against `expected_allocation_storms.csv`. It does not use the rolling variable-fleet or simulation results. See `milton-crew-dispatch-source.zip` for the editable template, pinned data builder, geometry helper, data payload, fonts, and rebuild instructions.
 
 The ZIP’s build instructions use the team repository at the pinned commit. `build_demo_data.py` asserts that commit and the loss agreement before `assemble.py` writes the self-contained page.
+
+Light and Dark in the header remember the selected palette when browser storage is available. The theme and view selectors use Ship Notes CONTACT (MIT). The advisory forecast and observed track each draw once when opened. Reduced motion shows their endpoints immediately.
