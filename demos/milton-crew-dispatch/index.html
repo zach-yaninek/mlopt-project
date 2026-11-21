@@ -149,6 +149,7 @@ h1 { margin: 0; font-family: var(--font-serif); font-weight: 700; font-size: cla
 .step-kicker { margin: 0; font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase; }
 h2.step-title { margin: 0; font-family: var(--font-serif); font-weight: 700; font-size: clamp(21px, 2.2vw, 26px); line-height: 1.2; text-wrap: balance; }
 h2.step-title:focus { outline: none; }
+.replay-basis { margin: 0; max-width: 72ch; font-size: 13px; color: var(--charcoal); }
 .lede { margin: 0; max-width: 72ch; font-size: 15px; }
 h3 { margin: 0; font-family: var(--font-serif); font-weight: 700; font-size: 18px; line-height: 1.25; }
 
@@ -303,8 +304,9 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
 .tip-tag { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; grid-column: 1 / -1; margin-top: 2px; }
 
 /* Dialog */
-.overlay { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.5); display: grid; place-items: center; padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
-.dialog { width: min(760px, 100%); max-height: min(86vh, 900px); overflow: auto; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
+.dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.dialog { box-sizing: border-box; width: min(760px, calc(100% - 32px)); max-height: min(86vh, 900px); overflow: auto; color: var(--ink); background: var(--panel); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: var(--shadow); padding: 22px 24px; flex-direction: column; gap: 14px; }
+.dialog[open] { display: flex; }
 .dialog > * { flex-shrink: 0; }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .dialog h2 { margin: 0; font-family: var(--font-serif); font-size: 22px; }
@@ -350,11 +352,6 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
   .rail-step, .btn, .choice, .reason, .seg-opt span { transition: background-color 120ms ease, border-color 120ms ease; }
   /* A model change is a state change: keep counties fixed and move their marks to the new allocation. */
   .map-svg circle[data-plan-mark] { transition: r 520ms cubic-bezier(.2,.72,.2,1); }
-  .fig-svg circle[data-plan-mark] { transition: cx 520ms cubic-bezier(.2,.72,.2,1); }
-  .fig-svg line[data-plan-mark] { transition: x1 520ms cubic-bezier(.2,.72,.2,1), x2 520ms cubic-bezier(.2,.72,.2,1); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .map-svg circle[data-plan-mark], .fig-svg circle[data-plan-mark], .fig-svg line[data-plan-mark] { transition: none; }
 }
 @media (forced-colors: active) {
   .chip, .swatch { forced-color-adjust: none; }
@@ -989,14 +986,16 @@ onmessage = ({ data: m }) => {
     connectedCallback() {
       this.worker = new Worker(workerURL)
       this.worker.onmessage = e => { this.pos = e.data; this.dirty = true }
-      new ResizeObserver(() => this.resize()).observe(this)
+      this.resizeObserver = new ResizeObserver(() => this.resize())
+      this.resizeObserver.observe(this)
       this.bind()
       if (this.getAttribute('src')) fetch(this.getAttribute('src')).then(r => r.json()).then(d => this.data = d)
-      else if (!this._data) this.data = GraphView.demo()
+      else if (this._data) this.data = this._data
+      else if (!this.hasAttribute('data-no-demo')) this.data = GraphView.demo()
       const frame = () => { if (this.dirty || this.hk > 0 && this.hk < 1) this.draw(); this.raf = requestAnimationFrame(frame) }
       this.raf = requestAnimationFrame(frame)
     }
-    disconnectedCallback() { this.worker?.terminate(); cancelAnimationFrame(this.raf) }
+    disconnectedCallback() { this.worker?.terminate(); this.resizeObserver?.disconnect(); cancelAnimationFrame(this.raf) }
 
     // data: { nodes: [{ id, label?, group? }], links: [{ source, target }] }
     set data(d) {
@@ -1170,16 +1169,30 @@ onmessage = ({ data: m }) => {
 <div id="root"><p class="loading">Loading the Milton replay…</p></div>
 <noscript><p style="padding:24px">This replay needs JavaScript to draw its maps.</p></noscript>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script>
+function showMiltonStartupError(message) {
+  const root = document.getElementById('root');
+  const warning = document.createElement('p');
+  warning.className = 'loading';
+  warning.setAttribute('role', 'alert');
+  warning.textContent = message || 'The Milton replay could not load React. Check your internet connection, allow cdnjs.cloudflare.com, and reload this page.';
+  root.replaceChildren(warning);
+}
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js" onerror="showMiltonStartupError()"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js" onerror="showMiltonStartupError()"></script>
 <script>
 /* Milton crew dispatch replay.
    Every number shown is computed in the browser from the 50 AL142024 rows of
    storm_join/results/expected_allocation_counties.csv (zach-yaninek/mlopt-project @ bcd0d80), embedded below
-   in #milton-data together with the county outlines and the two tracks. Nothing here is fetched at run time. */
+   in #milton-data together with the county outlines and the two tracks. Only React loads over the network. */
 (function () {
   'use strict';
-  const { useState, useMemo, useEffect, useRef, Fragment } = React;
+  if (!window.React || !window.ReactDOM || !window.ReactDOM.createRoot) {
+    showMiltonStartupError();
+    return;
+  }
+  const { useState, useMemo, useEffect, useRef, Fragment, useLayoutEffect } = React;
   const h = React.createElement;
 
   // ----- constants -------------------------------------------------------------------------------
@@ -1195,11 +1208,11 @@ onmessage = ({ data: m }) => {
     unconditional: { name: 'Even spread', option: 'Even spread', model: 'Covariate-free benchmark', noNote: true,
       rule: 'Every county gets the same pooled history of storm outages, so the expected-loss LP splits the 25 crews equally.' },
     knn: { name: 'kNN plan', short: 'kNN', option: 'kNN · k-nearest neighbours', model: 'k-nearest neighbours', fc: 'knn',
-      rule: 'Scenarios are the outages of the most similar counties in past storms.' },
+      rule: 'Use similar past counties’ outage fractions, scaled by the target county’s customers served.' },
     tree: { name: 'CART plan', short: 'CART', option: 'CART · regression tree', model: 'Regression tree', fc: 'tree',
-      rule: 'Scenarios are past counties in the same leaf of a shallow regression tree.' },
+      rule: 'Use outage fractions from past counties in the same tree leaf, scaled by the target county’s customers served.' },
     rf: { name: 'Random-forest plan', short: 'random-forest', option: 'Random forest', model: 'Random forest', fc: 'rf',
-      rule: 'Scenarios are past counties weighted by a random forest.' },
+      rule: 'Use random-forest weights on past outage fractions, scaled by the target county’s customers served.' },
     ridge: { name: 'Ridge plan', option: 'Ridge · point forecast', model: 'Ridge point forecast', fc: 'ridge', point: true,
       rule: 'Covers the Ridge point forecast of customers out, scaled down in proportion to fit 25 crews.' },
     size_only: { name: 'County-size plan', option: 'County size only', model: 'County size only',
@@ -1339,7 +1352,9 @@ onmessage = ({ data: m }) => {
 
     let symbols = null;
     if (p && mode !== 'advisory') {
-      const items = D.rows.filter((r) => r.geo && (mode === 'plan' || r.crews[p] > EPS)).sort((a, b) => b.crews[p] - a.crews[p]);
+      const items = D.rows.filter((r) => r.geo && (mode === 'plan' || r.crews[p] > EPS));
+      // Keep the same SVG element and paint order for each county across model changes.
+      if (mode !== 'plan') items.sort((a, b) => b.crews[p] - a.crews[p]);
       symbols = items.map((r) => {
         const x = r.crews[p], cx = r.geo.cx, cy = r.geo.cy;
         if (mode === 'hindsight') {
@@ -1459,7 +1474,7 @@ onmessage = ({ data: m }) => {
       h('div', { className: 'step-head' },
         h('p', { className: 'step-kicker' }, 'Step 1 of 4 · Read the advisory'),
         h('h2', { className: 'step-title', id: 'step-title', tabIndex: -1, ref: headingRef }, 'Advisory 11 puts 50 counties inside Milton’s forecast wind field'),
-        h('p', { className: 'lede' }, 'The National Hurricane Center has just issued Advisory 11. You have 25 repair crews to pre-position before landfall. No outages have happened yet; you will see them only in the after-action review.')),
+        h('p', { className: 'lede' }, 'Start with the National Hurricane Center’s archived Advisory 11 and a modelled fleet of 25 repair crews. The replay withholds realised outages until the after-action review.')),
       h('div', { className: 'advisory-grid' },
         h('figure', { className: 'panel figure-block', style: { margin: 0 } },
           h('div', { className: 'figure-head' }, h('h3', null, 'Forecast track and wind-field timing'),
@@ -1547,10 +1562,48 @@ onmessage = ({ data: m }) => {
     return [ref, w];
   }
 
+  function useReducedMotion() {
+    const media = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)'), []);
+    const [reduced, setReduced] = useState(() => media.matches);
+    useEffect(() => {
+      const sync = () => setReduced(media.matches);
+      media.addEventListener('change', sync);
+      sync();
+      return () => media.removeEventListener('change', sync);
+    }, [media]);
+    return reduced;
+  }
+
+  function useTweenValues(target, reduced) {
+    const live = useRef(target);
+    const [value, setValue] = useState(target);
+    useLayoutEffect(() => {
+      const from = live.current, keys = Object.keys(target);
+      if (reduced || keys.every(key => from[key] === target[key])) {
+        live.current = target; setValue(target); return;
+      }
+      const start = performance.now();
+      let raf;
+      const tick = (now) => {
+        const t = Math.max(0, Math.min(1, (now - start) / 520));
+        const eased = 1 - (1 - t) ** 3;
+        live.current = t === 1 ? target : Object.fromEntries(keys.map(key => [key, from[key] + (target[key] - from[key]) * eased]));
+        setValue(live.current);
+        if (t < 1) raf = requestAnimationFrame(tick);
+      };
+      raf = requestAnimationFrame(tick);
+      return () => cancelAnimationFrame(raf);
+    }, [target, reduced]);
+    return value;
+  }
+
   // ----- dot plot: crews by county ------------------------------------------------------------------
   function DotPlot({ D, b }) {
     const a = 'unconditional';
     const [box, W] = useWidth(640);
+    const reduced = useReducedMotion();
+    const target = useMemo(() => Object.fromEntries(D.rows.map(row => [row.f, row.crews[b]])), [D, b]);
+    const displayed = useTweenValues(target, reduced);
     const rows = D.rows.slice().sort((x, y) => y.crews[b] - x.crews[b] || y.crews[a] - x.crews[a]).slice(0, 10);
     const rest = D.rows.filter((r) => rows.indexOf(r) < 0);
     const restA = rest.reduce((s, r) => s + r.crews[a], 0), restB = rest.reduce((s, r) => s + r.crews[b], 0);
@@ -1570,7 +1623,9 @@ onmessage = ({ data: m }) => {
             h('text', { x: x(t), y: top - 12, fontSize: 13, textAnchor: 'middle' }, t === 8 ? '8 crews' : String(t)))),
           rows.map((r, i) => {
             const y = top + i * rowH + rowH / 2;
-            const xa = x(r.crews[a]), xb = x(r.crews[b]);
+            // Connector and dot have a single interpolated endpoint, even on SVG engines
+            // that do not transition line coordinates. The numeric label is the scored target.
+            const xa = x(r.crews[a]), xb = x(displayed[r.f]);
             return h('g', { key: r.f },
               h('text', { x: L - 12, y: y + 5, fontSize: fs, textAnchor: 'end' }, nameOf(r)),
               h('line', { x1: xa, x2: xb, y1: y, y2: y, 'data-plan-mark': 'true', stroke: 'var(--line-strong)', strokeWidth: 2 }),
@@ -1583,24 +1638,27 @@ onmessage = ({ data: m }) => {
 
   // ----- step 2: compare ----------------------------------------------------------------------------
   function AllocationNetwork({ D, b }) {
-    const graph = useRef(null);
-    const groups = ['Gain crews', 'Lose crews', 'Same allocation'];
-    const nodes = [], links = [], labels = [];
-    for (const row of D.rows) {
-      const delta = row.crews[b] - row.crews.unconditional;
-      const group = groups[Math.abs(delta) <= EPS ? 2 : delta > 0 ? 0 : 1];
-      const label = row.name + ' · ' + fCrew(row.crews.unconditional) + ' → ' + fCrew(row.crews[b]) + ' crews';
-      if (!nodes.some(n => n.id === group)) nodes.push({id:group, label:group, group});
-      nodes.push({id:row.f, label, group});
-      links.push({source:group, target:row.f});
-      labels.push(label);
-    }
-    React.useLayoutEffect(() => {
-      if (graph.current) graph.current.data = {nodes, links};
+    const reduced = useReducedMotion();
+    const {nodes, links, labels} = useMemo(() => {
+      const groups = ['Gain crews', 'Lose crews', 'Same allocation'];
+      const nodes = [], links = [], labels = [];
+      for (const row of D.rows) {
+        const delta = row.crews[b] - row.crews.unconditional;
+        const group = groups[Math.abs(delta) <= EPS ? 2 : delta > 0 ? 0 : 1];
+        const label = row.name + ' · ' + fCrew(row.crews.unconditional) + ' → ' + fCrew(row.crews[b]) + ' crews';
+        if (!nodes.some(n => n.id === group)) nodes.push({id:group, label:group, group});
+        nodes.push({id:row.f, label, group});
+        links.push({source:group, target:row.f});
+        labels.push(label);
+      }
+      return {nodes, links, labels};
     }, [D, b]);
+    const mountGraph = React.useCallback((graph) => {
+      if (graph) graph.data = {nodes, links};
+    }, [nodes, links]);
     return h('section', {className:'panel'}, h('h3', null, 'Where the crews move'),
       h('p', null, 'Counties cluster by whether they gain, lose or keep crews under Plan B. Hover a county for its allocation.'),
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ? null : h('graph-view', {ref:graph,'aria-label':'County allocation changes'}),
+      reduced ? null : h('graph-view', {ref:mountGraph,'data-no-demo':'true','aria-label':'County allocation changes'}),
       h('details', null, h('summary', null, 'Allocations by county'), h('ul', null, labels.map((l,i)=>h('li',{key:i},l)))));
   }
 
@@ -1610,7 +1668,8 @@ onmessage = ({ data: m }) => {
       h('div', { className: 'step-head' },
         h('p', { className: 'step-kicker' }, 'Step 2 of 4 · Compare plans'),
         h('h2', { className: 'step-title', id: 'step-title', tabIndex: -1, ref: headingRef }, 'Two plans for the same 25 crews'),
-        h('p', { className: 'lede' }, 'The fleet, the 50 counties and the forecast are fixed. Only the rule that places crews changes. Both maps use one scale: circle area is crews.')),
+        h('p', { className: 'lede' }, 'The fleet, the 50 counties and the archived advisory are fixed. Only the rule that places crews changes. Both maps use one scale: circle area is crews.'),
+        h('p', { className: 'replay-basis' }, h('strong', null, 'Retrospective replay. '), 'The advisory was public before landfall; Milton’s outcomes later helped select the feature design used here.')),
       h('div', { className: 'toolbar' },
         h('div', { className: 'field' },
           h('label', { htmlFor: 'planb-rule' }, 'Plan B model'),
@@ -1647,7 +1706,7 @@ onmessage = ({ data: m }) => {
           h('h2', { className: 'step-title', id: 'step-title', tabIndex: -1, ref: headingRef }, 'Plan ' + committed.plan + ' is committed')),
         h('div', { className: 'panel committed' },
           h('div', { className: 'committed-line' }, h(Icon, { name: 'check', size: 16 }), h('span', { className: 'serif' }, 'Plan ' + committed.plan + ' · ' + POLICY[p].name),
-            h('span', { className: 'mono', style: { fontSize: '12px' } }, 'Recorded at advisory time, 21:00 UTC 7 Oct 2024')),
+            h('span', { className: 'mono', style: { fontSize: '12px' } }, 'Recorded in this replay at the advisory step')),
           h('p', { style: { margin: 0 } }, committed.reasons.length ? 'Reasons: ' + committed.reasons.join('; ') + '.' : 'No reasons recorded.'),
           h('p', { style: { margin: 0 } }, 'The other plan was ' + (committed.plan === 'A' ? 'Plan B · ' + POLICY[committed.planB].name : 'Plan A · Even spread') + '. The after-action review scores both against the outages Milton caused.')),
         h(StepNav, { back: () => go(2), next: () => go(4), nextLabel: 'Open the after-action review' }));
@@ -1655,8 +1714,8 @@ onmessage = ({ data: m }) => {
     return h('section', { className: 'step', 'aria-labelledby': 'step-title' },
       h('div', { className: 'step-head' },
         h('p', { className: 'step-kicker' }, 'Step 3 of 4 · Commit'),
-        h('h2', { className: 'step-title', id: 'step-title', tabIndex: -1, ref: headingRef }, 'Commit one plan before Milton arrives'),
-        h('p', { className: 'lede' }, 'Choose the plan you would dispatch at 21:00 UTC on 7 October. Committing locks the choice and opens the after-action review.')),
+        h('h2', { className: 'step-title', id: 'step-title', tabIndex: -1, ref: headingRef }, 'Commit one plan in the replay'),
+        h('p', { className: 'lede' }, 'Choose a plan using the archived advisory and retrospectively built alternatives. Committing locks the choice and unlocks the after-action review.')),
       h('form', { className: 'step', onSubmit: (e) => { e.preventDefault(); if (choice) commit(); } },
         h('fieldset', { className: 'choice-grid' }, h('legend', { className: 'sr-only' }, 'Plan to commit'), card('A'), card('B')),
         h('fieldset', { className: 'reasons' },
@@ -1884,21 +1943,46 @@ onmessage = ({ data: m }) => {
   // ----- method dialog ---------------------------------------------------------------------------------
   function MethodDialog({ D, onClose }) {
     const ref = useRef(null);
-    useEffect(() => {
-      const prev = document.activeElement;
-      if (ref.current) ref.current.focus();
-      const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-      document.addEventListener('keydown', onKey);
-      return () => { document.removeEventListener('keydown', onKey); if (prev && prev.focus) prev.focus(); };
+    const closeButton = useRef(null);
+    useLayoutEffect(() => {
+      const dialog = ref.current, trigger = document.activeElement;
+      dialog.showModal();
+      closeButton.current.focus({preventScroll:true});
+      return () => {
+        if (dialog.open) dialog.close();
+        if (trigger && trigger.isConnected) trigger.focus({preventScroll:true});
+      };
     }, []);
+    const trap = (event) => {
+      if (event.key !== 'Tab') return;
+      const stops = Array.from(ref.current.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]'));
+      const active = document.activeElement;
+      if (!stops.length) return;
+      const first = stops[0], last = stops[stops.length - 1];
+      if (!stops.includes(active) || (event.shiftKey ? active === first : active === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus({preventScroll:true});
+      }
+    };
+    const backdrop = (event) => {
+      if (event.target !== event.currentTarget) return;
+      const {left, right, top, bottom} = ref.current.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) {
+        event.preventDefault();
+        onClose();
+      }
+    };
     const m = D.meta;
     const order = ['unconditional', 'knn', 'tree', 'rf', 'ridge', 'size_only', 'oracle'];
-    return h('div', { className: 'overlay', onMouseDown: (e) => { if (e.target === e.currentTarget) onClose(); } },
-      h('div', { className: 'dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'method-title', tabIndex: -1, ref },
+    return h('dialog', { className: 'dialog', 'aria-labelledby': 'method-title', ref, onMouseDown:backdrop, onKeyDown:trap,
+      onCancel:(event) => { event.preventDefault(); onClose(); } },
         h('div', { className: 'dialog-head' },
           h('h2', { id: 'method-title' }, 'Data and method'),
-          h('button', { type: 'button', className: 'close-btn', onClick: onClose, 'aria-label': 'Close' }, h(Icon, { name: 'close' }))),
+          h('button', { type: 'button', className: 'close-btn', ref:closeButton, onClick: onClose, 'aria-label': 'Close' }, h(Icon, { name: 'close' }))),
         h('p', null, 'A mock dispatcher view of one replay from the 15.095 project “Repair crews under storm uncertainty”. It is not an operational system and the allocations were never dispatched.'),
+        h('h3', null, 'What was known before landfall?'),
+        h('p', null, 'Advisory 11 is the archived forecast, not a retrospective reconstruction. The model fitting uses chronological splits, but the project chose its adopted C3 feature design after evaluating storms from 2023–2025, including Milton. These policies are historical replays, not decisions available at that advisory or an independent holdout for C3.'),
+        h('p', null, h('a', {href:'https://github.com/zach-yaninek/mlopt-project/blob/bcd0d8093d19569747e57c67908cfeceb8353663/storm_join/README.md#L121-L129'}, 'Read the pinned backtest methodology')),
         h('h3', null, 'Source of every number'),
         h('ul', null,
           h('li', null, 'Repository ', h('code', null, m.repo), ', commit ', h('code', null, m.commit.slice(0, 7)), ' on main, read only.'),
@@ -1922,7 +2006,8 @@ onmessage = ({ data: m }) => {
           h('li', null, 'Best track and landfall: HURDAT2 in ', h('code', null, m.hurdat2), '. Shown only in hindsight.'),
           h('li', null, 'Advisory number, 21 UTC intensity and distance from Tampa: NHC public advisory 11 text.')),
         h('h3', null, 'How the plans were built'),
-        h('p', null, 'All plans come from the backtest’s continuous allocation, so crews can be fractional. kNN, CART, random-forest, county-size and even-spread plans solve an expected shortage-and-idle LP over each model’s scenarios; the Ridge plan covers its point forecast, scaled to the fleet. Perfect foresight uses the observed outages.')));
+        h('p', null, 'All plans use continuous allocation, so crews can be fractional. kNN, CART and random forest take historical fractions of customers out, multiply each by the target county’s customers served, then divide by ', m.customers_per_crew.toLocaleString('en-GB'), ' to obtain crew-equivalents. They do not transfer historical counties’ absolute outages.'),
+        h('p', null, 'The neighbour, tree, forest, county-size and even-spread plans minimise expected shortage and idle cost across their scenarios. Ridge covers a fleet-scaled point forecast. Perfect foresight uses realised outages.'));
   }
 
   // ----- app ------------------------------------------------------------------------------------------
@@ -1944,12 +2029,21 @@ onmessage = ({ data: m }) => {
     const [methodOpen, setMethodOpen] = useState(false);
     const [tip, setTip] = useState(null);
     const headingRef = useRef(null);
-    const firstRender = useRef(true);
+    const previousStep = useRef(step);
 
     const addLog = (when, text) => setLog((l) => l.concat({ id: l.length, when, text }));
-    useEffect(() => {
-      if (firstRender.current) { firstRender.current = false; return; }
-      if (headingRef.current) headingRef.current.focus({ preventScroll: true });
+    useLayoutEffect(() => {
+      if (previousStep.current === step) return;
+      previousStep.current = step;
+      const heading = headingRef.current;
+      if (heading) {
+        heading.focus({preventScroll:true});
+        const rect = heading.getBoundingClientRect();
+        const inset = Math.max(0, document.querySelector('.app-bar').getBoundingClientRect().bottom) + 12;
+        if (rect.top < inset || rect.bottom > window.innerHeight - 12) {
+          window.scrollBy({top: rect.top - inset, left: 0, behavior:'instant'});
+        }
+      }
       setTip(null);
     }, [step]);
 
@@ -2017,8 +2111,8 @@ onmessage = ({ data: m }) => {
             h('h1', null, 'Where should 25 crews go?'),
             h('div', { className: 'phase' + (hind ? ' is-hind' : '') },
               h('span', { className: 'phase-label' }, h('span', { className: 'swatch ' + (hind ? 'swatch-hindsight' : 'swatch-forecast') }), hind ? 'Hindsight' : 'Forecast time'),
-              h('span', null, hind ? 'This step uses outages observed after landfall (EAGLE-I). Nobody had them when the plan was committed.'
-                : 'Position repair crews across 50 counties using the forecast issued on 7 October 2024 at 21:00 UTC.'))),
+              h('span', null, hind ? 'This step reveals outages observed after landfall (EAGLE-I), withheld during the replay decision.'
+                : 'Historical replay for 50 counties using the archived advisory issued on 7 October 2024 at 21:00 UTC.'))),
           content,
           h('footer', { className: 'footer' },
             h('span', null, 'Source: ', h('code', null, 'zach-yaninek/mlopt-project@' + D.meta.commit.slice(0, 7)), ', ', h('code', null, 'expected_allocation_counties.csv'), ', AL142024, 50 rows'),
