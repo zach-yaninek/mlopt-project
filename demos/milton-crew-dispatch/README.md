@@ -4,7 +4,7 @@ A self-contained browser replay of the fixed 25-crew allocation case for MIT 15.
 
 ## Open the replay
 
-Open `index.html` in a browser. React loads from cdnjs. Instrument Serif, Manrope, Inter, the data and the Ship Notes Graph View component are bundled in the page. Under Compare plans, choose Network for county-level allocation changes. Reduced-motion mode provides the county list. Component: https://github.com/aqualang89/shipnotes-components/tree/main/components/graph-view (MIT).
+Open `index.html` in a browser. React loads from cdnjs. Geist, Inter, the data and the Ship Notes Graph View component are bundled in the page. Under Compare plans, choose Network for county-level allocation changes. Reduced-motion mode provides the county list. Component: https://github.com/aqualang89/shipnotes-components/tree/main/components/graph-view (MIT).
 
 ## Compare animation
 
