@@ -318,6 +318,8 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
 .check-table th, .check-table td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .check-table th:first-child, .check-table td:first-child { text-align: left; }
 .close-btn { background: none; border: 1px solid var(--line-strong); border-radius: 6px; width: 34px; height: 34px; display: grid; place-items: center; cursor: pointer; flex: none; }
+/* Focus scrolls a stop clear of the dialog edge so its whole focus ring shows; Close then sits at the dialog's top padding. */
+.dialog :is(button, a[href], [tabindex="0"]) { scroll-margin: 24px; }
 
 .footer { border-top: 1px solid var(--line); padding-top: 14px; font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .footer code { font-family: var(--font-mono); font-size: 11.5px; }
@@ -1221,7 +1223,7 @@ function showMiltonStartupError(message) {
       rule: 'Covers the Ridge point forecast of customers out, scaled down in proportion to fit 25 crews.' },
     size_only: { name: 'County-size plan', option: 'County size only', model: 'County size only',
       rule: 'Scenarios are pooled past outage shares scaled by each county’s customers served.' },
-    oracle: { name: 'Perfect foresight', model: 'Observed outages', rule: 'Uses the outages observed after the storm.' },
+    oracle: { name: 'Perfect foresight', model: 'Observed outages', rule: 'Uses each county’s outage peak observed after the advisory.' },
   };
   const REASONS = ['Concentrate near the forecast track', 'Hedge against forecast error', 'Cover every county in the roster', 'Trust the model’s scenarios'];
 
@@ -1985,7 +1987,7 @@ function showMiltonStartupError(message) {
           h('h2', { id: 'method-title' }, 'Data and method'),
           h('button', { type: 'button', className: 'close-btn', ref:closeButton, onClick: onClose, 'aria-label': 'Close' }, h(Icon, { name: 'close' }))),
         h('p', null, 'A mock dispatcher view of one replay from the 15.095 project “Repair crews under storm uncertainty”. It is not an operational system and the allocations were never dispatched.'),
-        h('h3', null, 'What was known before landfall?'),
+        h('h3', null, 'What was known at the advisory?'),
         h('p', null, 'Advisory 11 is the archived forecast, not a retrospective reconstruction. The model fitting uses chronological splits, but the project chose its adopted C3 feature design after evaluating storms from 2023–2025, including Milton. These policies are historical replays, not decisions available at that advisory or an independent holdout for C3.'),
         h('p', null, h('a', {href:'https://github.com/zach-yaninek/mlopt-project/blob/bcd0d8093d19569747e57c67908cfeceb8353663/storm_join/README.md#L121-L129'}, 'Read the pinned backtest methodology')),
         h('h3', null, 'Source of every number'),
