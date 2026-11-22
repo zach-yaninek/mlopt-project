@@ -353,6 +353,10 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
   /* A model change is a state change: keep counties fixed and move their marks to the new allocation. */
   .map-svg circle[data-plan-mark] { transition: r 520ms cubic-bezier(.2,.72,.2,1); }
 }
+@media (prefers-reduced-motion: reduce) {
+  /* Keep this explicit none: without it transition-property falls back to all, which lets a running resize finish. */
+  .map-svg circle[data-plan-mark] { transition: none; }
+}
 @media (forced-colors: active) {
   .chip, .swatch { forced-color-adjust: none; }
 }
@@ -1961,7 +1965,8 @@ function showMiltonStartupError(message) {
       const first = stops[0], last = stops[stops.length - 1];
       if (!stops.includes(active) || (event.shiftKey ? active === first : active === last)) {
         event.preventDefault();
-        (event.shiftKey ? last : first).focus({preventScroll:true});
+        // Let this focus scroll the dialog: the control it wraps to can sit outside the visible area.
+        (event.shiftKey ? last : first).focus();
       }
     };
     const backdrop = (event) => {
@@ -2111,7 +2116,7 @@ function showMiltonStartupError(message) {
             h('h1', null, 'Where should 25 crews go?'),
             h('div', { className: 'phase' + (hind ? ' is-hind' : '') },
               h('span', { className: 'phase-label' }, h('span', { className: 'swatch ' + (hind ? 'swatch-hindsight' : 'swatch-forecast') }), hind ? 'Hindsight' : 'Forecast time'),
-              h('span', null, hind ? 'This step reveals outages observed after landfall (EAGLE-I), withheld during the replay decision.'
+              h('span', null, hind ? 'This step reveals county outage peaks observed after the advisory (EAGLE-I), withheld during the replay decision.'
                 : 'Historical replay for 50 counties using the archived advisory issued on 7 October 2024 at 21:00 UTC.'))),
           content,
           h('footer', { className: 'footer' },
