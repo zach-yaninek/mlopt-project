@@ -318,8 +318,8 @@ select:disabled { opacity: 0.6; cursor: not-allowed; }
 .check-table th, .check-table td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
 .check-table th:first-child, .check-table td:first-child { text-align: left; }
 .close-btn { background: none; border: 1px solid var(--line-strong); border-radius: 6px; width: 34px; height: 34px; display: grid; place-items: center; cursor: pointer; flex: none; }
-/* Focus scrolls a stop clear of the dialog edge so its whole focus ring shows; Close then sits at the dialog's top padding. */
-.dialog :is(button, a[href], [tabindex="0"]) { scroll-margin: 24px; }
+/* Focus scrolls a stop 6px clear of the dialog edge, room for its 2px outline at 2px offset. Larger margins make Tab bounce short dialogs. */
+.dialog :is(button, a[href], [tabindex="0"]) { scroll-margin: 6px; }
 
 .footer { border-top: 1px solid var(--line); padding-top: 14px; font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .footer code { font-family: var(--font-mono); font-size: 11.5px; }
