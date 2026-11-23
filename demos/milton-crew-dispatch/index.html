@@ -1950,6 +1950,17 @@ function showMiltonStartupError(message) {
   function MethodDialog({ D, onClose }) {
     const ref = useRef(null);
     const closeButton = useRef(null);
+    const lossRegion = useRef(null);
+    useLayoutEffect(() => {
+      // Chromium scrolls a focused scroller into view without its own classic horizontal scrollbar, so the
+      // bottom scroll margin adds that scrollbar's height (0 with overlay scrollbars) to keep the ring clear.
+      const el = lossRegion.current;
+      const sync = () => { el.style.scrollMarginBottom = 6 + el.offsetHeight - el.clientHeight + 'px'; };
+      sync();
+      const observer = new ResizeObserver(sync);
+      observer.observe(el, { box: 'border-box' });
+      return () => observer.disconnect();
+    }, []);
     useLayoutEffect(() => {
       const dialog = ref.current, trigger = document.activeElement;
       dialog.showModal();
@@ -2000,7 +2011,7 @@ function showMiltonStartupError(message) {
         h('h3', { id: 'loss-check-title' }, 'Check: losses recomputed here against the repository'),
         h('p', null, 'The page recomputes each policy’s loss from the county rows and compares it with ', h('code', null, m.storms_file), '.'),
         // A focusable, named region so keyboard users can reach and scroll the table when it overflows.
-        h('div', { style: { overflowX: 'auto' }, tabIndex: 0, role: 'region', 'aria-labelledby': 'loss-check-title' },
+        h('div', { style: { overflowX: 'auto' }, tabIndex: 0, ref: lossRegion, role: 'region', 'aria-labelledby': 'loss-check-title' },
           h('table', { className: 'check-table' },
             h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Policy'), h('th', { scope: 'col' }, 'Recomputed'), h('th', { scope: 'col' }, 'Repository'), h('th', { scope: 'col' }, 'Match'))),
             h('tbody', null, order.map((k) => {
